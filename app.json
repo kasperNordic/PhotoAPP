@@ -12,7 +12,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#141618",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -53,12 +53,22 @@
           "enableAndroidGpuLibraries": false
         }
       ],
-      "expo-updates"
+      "expo-updates",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#141618",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#141618"
+          }
+        }
+      ]
     ],
     "backgroundColor": "#141618",
-    "splash": {
-      "backgroundColor": "#141618"
-    },
     "runtimeVersion": "1",
     "updates": {
       "enabled": true,
