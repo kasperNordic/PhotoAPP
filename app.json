@@ -63,7 +63,14 @@
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
-      "fallbackToCacheTimeout": 0
-    }
+      "fallbackToCacheTimeout": 0,
+      "url": "https://u.expo.dev/b86dcaf0-ed1b-4102-b951-6dd23de06f6d"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "b86dcaf0-ed1b-4102-b951-6dd23de06f6d"
+      }
+    },
+    "owner": "uniq86"
   }
 }
