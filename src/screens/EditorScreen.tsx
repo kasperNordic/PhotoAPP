@@ -11,7 +11,7 @@ import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
 import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, RetouchEffect, RetouchOp, Stroke } from '../project/types';
-import { newId, RETOUCH_DEFAULT, ZERO_ADJUST } from '../project/types';
+import { LOOK_EFFECTS, LOOK_PALETTE, newId, RETOUCH_DEFAULT, ZERO_ADJUST, type LookEffect } from '../project/types';
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
 import { maskPreview, readWindow, renderFinal, renderHealed, skinRegion, subjectMask, toSk } from '../render/render';
@@ -21,10 +21,11 @@ import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
 import { quickFinish } from '../editor/quickFinish';
 
-type Tool = 'light' | 'retouch' | 'background' | 'crop' | 'changes';
+type Tool = 'light' | 'retouch' | 'look' | 'background' | 'crop' | 'changes';
 const TOOLS: { id: Tool; icon: IconName }[] = [
   { id: 'light', icon: 'light' },
   { id: 'retouch', icon: 'retouch' },
+  { id: 'look', icon: 'look' },
   { id: 'background', icon: 'background' },
   { id: 'crop', icon: 'crop' },
   { id: 'changes', icon: 'changes' },
@@ -32,6 +33,7 @@ const TOOLS: { id: Tool; icon: IconName }[] = [
 
 type RTool = 'spot' | RetouchEffect;
 const RTOOLS: RTool[] = ['spot', 'smooth', 'redness', 'undereye', 'teeth'];
+const isLook = (r: RTool): r is LookEffect => (LOOK_EFFECTS as string[]).includes(r);
 
 const tick = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
@@ -190,9 +192,11 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   // ---------- masked retouch (smooth / redness / under-eye / teeth) ----------
   const bgop = ops.find((o): o is BackgroundOp => o.type === 'background') ?? null;
   const bgPaint = tool === 'background' && !!bgop;
-  const effectMode = (tool === 'retouch' && rtool !== 'spot') || bgPaint;
+  const effectMode = (tool === 'retouch' && rtool !== 'spot' && !isLook(rtool)) || (tool === 'look' && isLook(rtool)) || bgPaint;
   const rop = rtool === 'spot' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
-  const newRetouch = (effect: RetouchEffect): RetouchOp => ({ id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect] });
+  const newRetouch = (effect: RetouchEffect): RetouchOp => ({
+    id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect], ...(isLook(effect) ? { color: LOOK_PALETTE[effect][0] } : {}),
+  });
   const pickRtool = (r: RTool) => {
     setRtool(r);
     setSelected(null);
@@ -492,16 +496,36 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
               ))}
             </ScrollView>
           )}
-          {tool === 'retouch' && (
+          {(tool === 'retouch' || tool === 'look') && (
             <View style={{ flex: 1 }}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 48 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
-                {RTOOLS.map((r) => (
-                  <Chip key={r} label={t.rtool[r]} icon={r} active={rtool === r} onPress={() => pickRtool(r)} />
+                {(tool === 'look' ? LOOK_EFFECTS : RTOOLS).map((r) => (
+                  <Chip key={r} label={t.rtool[r]} icon={isLook(r) ? undefined : r} active={rtool === r} onPress={() => pickRtool(r)} />
                 ))}
               </ScrollView>
+              {isLook(rtool) && rop ? (
+                <View style={[s.rowBtns, { minHeight: 36 }]} accessibilityRole="radiogroup" accessibilityLabel={t.color}>
+                  {LOOK_PALETTE[rtool].map((c, i) => {
+                    const on = !!rop.color && c.every((v, j) => Math.abs(v - rop.color![j]) < 1e-3);
+                    return (
+                      <Pressable
+                        key={i}
+                        onPress={() => commitOps(withRop({ color: c }))}
+                        style={[s.swatch, on && s.swatchOn]}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: on }}
+                        accessibilityLabel={`${t.color} ${i + 1}`}
+                      >
+                        <View style={[s.swatchDot, { backgroundColor: `rgb(${c.map((v) => Math.round(v * 255)).join(',')})` }]} />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
               <Text style={s.hint} numberOfLines={2}>
                 {rtool === 'spot' ? t.spotHint : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
               </Text>
+              )}
               {rtool !== 'spot' ? (
                 <>
                   {rop && (
@@ -629,7 +653,11 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           <Pressable
             key={tl.id}
             style={s.tool}
-            onPress={() => setTool((cur) => (cur === tl.id ? null : tl.id))}
+            onPress={() => {
+              setTool((cur) => (cur === tl.id ? null : tl.id));
+              if (tl.id === 'look' && !isLook(rtool)) setRtool('lips');
+              if (tl.id === 'retouch' && isLook(rtool)) setRtool('spot');
+            }}
             accessibilityRole="tab"
             accessibilityState={{ selected: tool === tl.id }}
             accessibilityLabel={t.tools[tl.id]}
@@ -750,6 +778,9 @@ const s = StyleSheet.create({
   finishNote: { color: colors.text, fontSize: font.small, backgroundColor: 'rgba(20,22,24,0.82)', alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, overflow: 'hidden' },
   cta: { minHeight: 52, borderRadius: 14, backgroundColor: colors.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
   ctaText: { color: colors.accentInk, fontSize: 16, fontWeight: '600' },
+  swatch: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
+  swatchOn: { borderColor: colors.text },
+  swatchDot: { width: 28, height: 28, borderRadius: 14 },
   sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.text, fontSize: font.small },
   tools: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },

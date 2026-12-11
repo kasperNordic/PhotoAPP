@@ -182,3 +182,36 @@ test('retouch: strength 0 / disabled = identity; preview (0.5) matches export (1
   const mf = meanDisc(full, W, 300, 300, 30), mh = meanDisc(half, W / 2, 150, 150, 15);
   for (let c = 0; c < 3; c++) assert.ok(Math.abs(mf[c] - mh[c]) < 4, `preview/export differ: ${mf} vs ${mh}`);
 });
+
+test('look colour: lips take the colour but keep their own light (luma) and texture; outside untouched', async () => {
+  const Skia = await getSkia();
+  const d = portrait([200, 160, 140]);
+  disc(d, W, 300, 300, 30, [170, 100, 100]);
+  const img = makeImage(Skia, d, W, H);
+  const inp = pixels(img);
+  const o = { ...op('lips', [blob(300, 300, 30)]), color: [0.55, 0.18, 0.24] as [number, number, number] };
+  const out = pixels(renderDoc(Skia, img, doc(W, H, [o]), { scale: 1 }));
+  const lum = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const ci = meanDisc(inp, W, 300, 300, 12), co = meanDisc(out, W, 300, 300, 12);
+  assert.ok(Math.abs(lum(ci) - lum(co)) < 5, `luma changed ${lum(ci)} -> ${lum(co)}`);
+  assert.ok(co[0] - co[1] > (ci[0] - ci[1]) + 15, 'colour not applied');
+  assert.deepEqual(meanDisc(out, W, 600, 600, 10), meanDisc(inp, W, 600, 600, 10));
+});
+
+test('look eye colour: pupil (very dark) and catchlight (very bright) are protected', async () => {
+  const Skia = await getSkia();
+  const d = portrait([200, 160, 140]);
+  disc(d, W, 300, 300, 30, [110, 80, 60]); // brown iris
+  disc(d, W, 300, 300, 10, [8, 8, 8]); // pupil
+  disc(d, W, 312, 290, 3, [252, 252, 252]); // catchlight
+  const img = makeImage(Skia, d, W, H);
+  const inp = pixels(img);
+  const o = { ...op('eyes', [blob(300, 300, 32)]), color: [0.35, 0.55, 0.75] as [number, number, number] };
+  const out = pixels(renderDoc(Skia, img, doc(W, H, [o]), { scale: 1 }));
+  const pi = meanDisc(inp, W, 300, 300, 5), po = meanDisc(out, W, 300, 300, 5);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(pi[c] - po[c]) < 4, 'pupil changed');
+  const ii = meanDisc(inp, W, 300, 322, 4), io = meanDisc(out, W, 300, 322, 4);
+  assert.ok(io[2] > ii[2] + 15, `iris not recoloured: ${ii} -> ${io}`);
+  const hi = meanDisc(out, W, 312, 290, 1);
+  assert.ok(hi[0] > 235 && hi[1] > 235, 'catchlight lost');
+});

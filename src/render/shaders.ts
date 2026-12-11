@@ -68,6 +68,7 @@ uniform shader mid;
 uniform shader mask;
 uniform float effect;
 uniform float strength;
+uniform float3 tint;
 half4 main(float2 p) {
   half4 s = img.eval(p);
   float m = float(mask.eval(p).a) * strength;
@@ -96,10 +97,21 @@ half4 main(float2 p) {
     float lk = dot(k, float3(0.2126, 0.7152, 0.0722));
     k = mix(float3(lk), k, 0.85);
     o = k;
-  } else {
+  } else if (effect < 3.5) {
     float w = smoothstep(0.22, 0.45, l) * (1.0 - smoothstep(0.12, 0.3, c.r - c.g));
     float3 k = mix(c, float3(l), 0.6) * 1.07;
     o = mix(c, k, w);
+  } else if (effect < 4.5) {
+    // colour (lips, eyes, hair): take the target's chroma, keep this pixel's luma → light and texture stay real.
+    // speculars and deep shadows (pupil, hair shadow) are protected.
+    float lt = dot(tint, float3(0.2126, 0.7152, 0.0722));
+    float3 k = clamp(tint - lt + l, 0.0, 1.0);
+    float w = smoothstep(0.03, 0.12, l) * (1.0 - smoothstep(0.82, 0.97, l));
+    o = mix(c, k, w);
+  } else {
+    // blush: soft multiply with the tint, normalised so it warms rather than darkens
+    float lt = max(dot(tint, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    o = c * mix(float3(1.0), tint / lt, 0.35);
   }
   return half4(half3(clamp(mix(c, o, m), 0.0, 1.0)), s.a);
 }`;

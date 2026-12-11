@@ -72,7 +72,10 @@ export interface GeometryOp {
   crop: Rect;
 }
 
-export type RetouchEffect = 'smooth' | 'redness' | 'undereye' | 'teeth';
+export type RetouchEffect = 'smooth' | 'redness' | 'undereye' | 'teeth' | LookEffect;
+/** Look: colour on a painted area, keeping the photo's own light and texture. */
+export type LookEffect = 'lips' | 'blush' | 'eyes' | 'hair';
+export const LOOK_EFFECTS: LookEffect[] = ['lips', 'blush', 'eyes', 'hair'];
 
 /** One brush stroke of a mask. Points are a flat [x0,y0,x1,y1,…] list in orig-px. */
 export interface Stroke {
@@ -98,6 +101,8 @@ export interface RetouchOp {
   auto: boolean;
   /** the face the user tapped (orig-px); picks one face when there are several. No seed = no auto mask. */
   seed?: { x: number; y: number };
+  /** Look effects: target colour, sRGB 0..1 */
+  color?: [number, number, number];
   strokes: Stroke[];
 }
 
@@ -107,6 +112,18 @@ export const RETOUCH_DEFAULT: Record<RetouchEffect, { strength: number; auto: bo
   redness: { strength: 0.3, auto: true },
   undereye: { strength: 0.35, auto: false },
   teeth: { strength: 0.3, auto: false },
+  lips: { strength: 0.35, auto: false },
+  blush: { strength: 0.25, auto: false },
+  eyes: { strength: 0.4, auto: false },
+  hair: { strength: 0.4, auto: false },
+};
+
+/** Curated, natural palettes (sRGB 0..1). First entry is the default. */
+export const LOOK_PALETTE: Record<LookEffect, [number, number, number][]> = {
+  lips: [[0.69, 0.29, 0.33], [0.78, 0.42, 0.42], [0.55, 0.18, 0.24], [0.85, 0.5, 0.5], [0.6, 0.3, 0.25]],
+  blush: [[0.89, 0.53, 0.52], [0.85, 0.45, 0.4], [0.78, 0.5, 0.45], [0.9, 0.6, 0.55]],
+  eyes: [[0.35, 0.55, 0.75], [0.4, 0.6, 0.45], [0.55, 0.4, 0.25], [0.55, 0.6, 0.62]],
+  hair: [[0.35, 0.22, 0.14], [0.6, 0.42, 0.25], [0.78, 0.65, 0.45], [0.5, 0.2, 0.15], [0.15, 0.12, 0.11]],
 };
 
 /**

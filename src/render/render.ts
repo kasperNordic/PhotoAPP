@@ -110,7 +110,8 @@ export function renderHealed(Skia: SkiaApi, original: SkImage, doc: ProjectDoc, 
       const mask = renderMask(Skia, op, lo, sx, W, H);
       const sh = (i: SkImage) => i.makeShaderOptions(CLAMP, CLAMP, LINEAR, MIP_NONE);
       const p = Skia.Paint();
-      p.setShader(retouch.makeShaderWithChildren([EFFECT_INDEX[op.effect], op.strength], [sh(snap), sh(lo), sh(mid), sh(mask)]));
+      const tint = op.color ?? [1, 1, 1];
+      p.setShader(retouch.makeShaderWithChildren([EFFECT_INDEX[op.effect], op.strength, tint[0], tint[1], tint[2]], [sh(snap), sh(lo), sh(mid), sh(mask)]));
       canvas.drawRect(Skia.XYWHRect(0, 0, W, H), p);
     }
     const bgop = activeBackground(doc);
@@ -166,7 +167,7 @@ export function subjectMask(Skia: SkiaApi, draftId: string, op: BackgroundOp, sc
   return surf.makeImageSnapshot();
 }
 
-const EFFECT_INDEX: Record<RetouchOp['effect'], number> = { smooth: 0, redness: 1, undereye: 2, teeth: 3 };
+const EFFECT_INDEX: Record<RetouchOp['effect'], number> = { smooth: 0, redness: 1, undereye: 2, teeth: 3, lips: 4, eyes: 4, hair: 4, blush: 5 };
 
 function blurred(Skia: SkiaApi, img: SkImage, sigma: number): SkImage {
   const surf = surface(Skia, img.width(), img.height());
