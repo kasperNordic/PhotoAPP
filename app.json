@@ -44,11 +44,26 @@
             "photo"
           ]
         }
-      ]
+      ],
+      "expo-secure-store",
+      [
+        "react-native-fast-tflite",
+        {
+          "enableCoreMLDelegate": true,
+          "enableAndroidGpuLibraries": false
+        }
+      ],
+      "expo-updates"
     ],
     "backgroundColor": "#141618",
     "splash": {
       "backgroundColor": "#141618"
+    },
+    "runtimeVersion": "1",
+    "updates": {
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
     }
   }
 }

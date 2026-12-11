@@ -5,6 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { t } from '../i18n';
 import { colors, font, touch } from '../ui/theme';
 import { Icon } from '../ui/Icon';
+import { UpdateBanner } from '../ui/UpdateBanner';
 import { createDraftFromPick, deleteDraft, ImportError, listDrafts, type DraftSummary } from '../storage/drafts';
 import type { ProjectDoc } from '../project/types';
 import { MAX_MEGAPIXELS } from '../config/app';
@@ -46,6 +47,7 @@ export function StartScreen({ onOpen }: { onOpen: (doc: ProjectDoc) => void }) {
       <Text style={s.title} accessibilityRole="header">
         {t.appName}
       </Text>
+      <UpdateBanner />
       <Pressable style={({ pressed }) => [s.primary, pressed && { opacity: 0.8 }]} onPress={pick} disabled={busy} accessibilityRole="button" accessibilityLabel={t.openPhoto}>
         {busy ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="photos" color={colors.accentInk} />}
         <Text style={s.primaryText}>{busy ? t.loading : t.openPhoto}</Text>

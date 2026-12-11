@@ -32,6 +32,12 @@ Uden netværk mod api.expo.dev: sæt `EXPO_OFFLINE=1`.
 | Eksport JPEG/PNG fuld opløsning, filen dekodes igen og dimensioner kontrolleres | ✓ | pixeltest: patch-placering efter 90°+5°+4:5-beskæring; PNG tabsfri |
 | Gem i Fotos / Del, status, prøv igen, kladde bevares | ✓ | ikke på enhed |
 
+## Én build – opdateringer i appen (OTA)
+- `expo-updates` med fast `runtimeVersion: "1"`. Alle senere JS-/asset-ændringer sendes som opdatering til den installerede app; startskærmen viser "Ny version klar".
+- Native moduler lagt i første build, så senere milepæle kan være JS-only: Skia, gesture/reanimated, image-picker/manipulator, media-library, sharing, file-system, haptics, localization, secure-store (API-nøgler), network (offline-detektion), **react-native-fast-tflite** (lokale ML-modeller til ansigtspunkter/segmentering; modeller kan hentes som filer).
+- Regel: en ny native afhængighed eller ændret config-plugin kræver ny build og hævet `runtimeVersion`. Undgå det; brug JS, Skia-shaders eller TFLite-modeller.
+- Mangler: opdateringsserver (`updates.url`). EAS Update kræver Expo-konto; alternativ er egen server med expo-updates-protokollen.
+
 ## Arkitektur
 - `src/project/` projektformat v1 (orig-px koordinater, stabile op-ID'er), geometri (orig → output matrix + invers), historik.
 - `src/render/` samme SkSL og samme kode til preview (skala ≤2048 px) og eksport (skala 1). Rækkefølge: heal → lys → geometri. Kun små vinduer læses til JS (heal-kildesøgning).

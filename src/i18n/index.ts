@@ -53,6 +53,8 @@ const da = {
   close: 'Luk',
   permissionDenied: 'Appen har ikke adgang til at gemme i Fotos. Du kan give adgang i Indstillinger eller bruge Del.',
   gpsNote: 'Placeringsdata fjernes.',
+  updateReady: 'Ny version klar – tryk for at opdatere',
+  updateRestart: 'Opdatering hentet – tryk for at genstarte',
   value: (v: number) => (v > 0 ? `+${v}` : `${v}`),
 };
 
@@ -107,6 +109,8 @@ const en: typeof da = {
   close: 'Close',
   permissionDenied: 'The app cannot save to Photos. Allow access in Settings or use Share.',
   gpsNote: 'Location data is removed.',
+  updateReady: 'New version ready – tap to update',
+  updateRestart: 'Update downloaded – tap to restart',
 };
 
 const lang = getLocales()[0]?.languageCode === 'da' ? 'da' : 'en';
