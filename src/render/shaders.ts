@@ -103,3 +103,59 @@ half4 main(float2 p) {
   }
   return half4(half3(clamp(mix(c, o, m), 0.0, 1.0)), s.a);
 }`;
+
+/**
+ * Subject mask from the low-res (256²) model confidence, upsampled edge-aware: neighbours count
+ * only if their colour matches this pixel, so the edge snaps to the real outline (hair, shoulders)
+ * instead of a blurry 256-px boundary. `cell` = output px per model cell.
+ */
+export const SEG_SKSL = `
+uniform shader seg;
+uniform shader img;
+uniform float cell;
+half4 main(float2 p) {
+  float3 c0 = float3(img.eval(p).rgb);
+  float sw = 0.0;
+  float sa = 0.0;
+  for (int j = -2; j <= 2; j++) {
+    for (int i = -2; i <= 2; i++) {
+      float2 q = p + float2(float(i), float(j)) * cell * 0.75;
+      float3 d = float3(img.eval(q).rgb) - c0;
+      float w = exp(-dot(d, d) * 60.0 - float(i * i + j * j) * 0.2);
+      sa += w * float(seg.eval(q).a);
+      sw += w;
+    }
+  }
+  return half4(smoothstep(0.25, 0.75, sa / sw));
+}`;
+
+/** Background-only colour: rgb·(1−fg), alpha (1−fg). Blurring this and dividing by alpha keeps the subject's colours out of the blurred background (no halo). */
+export const BGONLY_SKSL = `
+uniform shader img;
+uniform shader fg;
+uniform float subject;
+half4 main(float2 p) {
+  float f = float(fg.eval(p).a);
+  float b = subject > 0.5 ? f * f : 1.0 - f;
+  return half4(img.eval(p).rgb * b, b);
+}`;
+
+/** mode 0 = blur (subject over normalised blurred background), 1 = remove (subject with alpha). */
+export const BGCOMP_SKSL = `
+uniform shader img;
+uniform shader fg;
+uniform shader bg;
+uniform float mode;
+half4 main(float2 p) {
+  half4 c = img.eval(p);
+  float f = float(fg.eval(p).a);
+  half4 b = bg.eval(p);
+  if (mode > 0.5) {
+    // edge decontamination: in semi-transparent pixels use the nearby subject colour, not the old background
+    float3 fc = b.a > 0.001 ? float3(b.rgb) / float(b.a) : float3(c.rgb);
+    float3 col = mix(fc, float3(c.rgb), f * f);
+    return half4(half3(col * f), f);
+  }
+  float3 bc = b.a > 0.001 ? float3(b.rgb) / float(b.a) : float3(c.rgb);
+  return half4(half3(mix(bc, float3(c.rgb), f)), 1.0);
+}`;

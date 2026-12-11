@@ -1,8 +1,9 @@
 import type { Skia as SkiaValue, SkImage, SkRuntimeEffect, SkSurface } from '@shopify/react-native-skia';
 type SkiaApi = typeof SkiaValue;
-import type { AdjustOp, HealOp, ProjectDoc, RetouchOp } from '../project/types';
+import type { AdjustOp, BackgroundOp, HealOp, ProjectDoc, RetouchOp, Stroke } from '../project/types';
+import { getMask } from './maskStore';
 import { geometryMatrix, getGeometry, outputSize, type Mat } from '../project/geometry';
-import { ADJUST_SKSL, HEAL_SKSL, RETOUCH_SKSL, SKIN_SKSL } from './shaders';
+import { ADJUST_SKSL, BGCOMP_SKSL, BGONLY_SKSL, HEAL_SKSL, RETOUCH_SKSL, SEG_SKSL, SKIN_SKSL } from './shaders';
 import type { Window } from './healSource';
 
 // Numeric enum values from @shopify/react-native-skia (kept literal so this file also runs headless in Node tests).
@@ -25,6 +26,9 @@ interface Effects {
   adjust: SkRuntimeEffect;
   retouch: SkRuntimeEffect;
   skin: SkRuntimeEffect;
+  seg: SkRuntimeEffect;
+  bgonly: SkRuntimeEffect;
+  bgcomp: SkRuntimeEffect;
 }
 const cache = new WeakMap<object, Effects>();
 function effects(Skia: SkiaApi): Effects {
@@ -34,8 +38,11 @@ function effects(Skia: SkiaApi): Effects {
     const adjust = Skia.RuntimeEffect.Make(ADJUST_SKSL);
     const retouch = Skia.RuntimeEffect.Make(RETOUCH_SKSL);
     const skin = Skia.RuntimeEffect.Make(SKIN_SKSL);
-    if (!heal || !adjust || !retouch || !skin) throw new Error('shader compile failed');
-    e = { heal, adjust, retouch, skin };
+    const seg = Skia.RuntimeEffect.Make(SEG_SKSL);
+    const bgonly = Skia.RuntimeEffect.Make(BGONLY_SKSL);
+    const bgcomp = Skia.RuntimeEffect.Make(BGCOMP_SKSL);
+    if (!heal || !adjust || !retouch || !skin || !seg || !bgonly || !bgcomp) throw new Error('shader compile failed');
+    e = { heal, adjust, retouch, skin, seg, bgonly, bgcomp };
     cache.set(Skia, e);
   }
   return e;
@@ -106,7 +113,55 @@ export function renderHealed(Skia: SkiaApi, original: SkImage, doc: ProjectDoc, 
       p.setShader(retouch.makeShaderWithChildren([EFFECT_INDEX[op.effect], op.strength], [sh(snap), sh(lo), sh(mid), sh(mask)]));
       canvas.drawRect(Skia.XYWHRect(0, 0, W, H), p);
     }
+    const bgop = activeBackground(doc);
+    surf.flush();
+    const base = bgop ? surf.makeImageSnapshot() : null;
+    const fg = bgop && base ? subjectMask(Skia, doc.id, bgop, sx, base) : null;
+    if (bgop && fg && base) {
+      const snap = base;
+      const sh = (i: SkImage) => i.makeShaderOptions(CLAMP, CLAMP, LINEAR, MIP_NONE);
+      // normalised convolution: blur (colour·weight, weight), divide in the composite shader.
+      // blur: weight = background → background without subject colours (no halo).
+      // remove: weight = solid subject → subject colour estimate for edge decontamination.
+      const remove = bgop.mode === 'remove';
+      const only = surface(Skia, W, H);
+      const q = Skia.Paint();
+      q.setShader(effects(Skia).bgonly.makeShaderWithChildren([remove ? 1 : 0], [sh(snap), sh(fg)]));
+      only.getCanvas().drawRect(Skia.XYWHRect(0, 0, W, H), q);
+      only.flush();
+      const side = Math.max(doc.source.width, doc.source.height) * sx;
+      const bg = blurred(Skia, only.makeImageSnapshot(), Math.max(0.5, remove ? side * 0.004 : side * 0.03 * bgop.amount));
+      const p = Skia.Paint();
+      p.setShader(effects(Skia).bgcomp.makeShaderWithChildren([bgop.mode === 'remove' ? 1 : 0], [sh(snap), sh(fg), sh(bg)]));
+      p.setBlendMode(1 as never); // Src: replace, so "remove" leaves real transparency
+      canvas.drawRect(Skia.XYWHRect(0, 0, W, H), p);
+    }
   }
+  surf.flush();
+  return surf.makeImageSnapshot();
+}
+
+export const activeBackground = (doc: ProjectDoc) =>
+  doc.ops.find((o): o is BackgroundOp => o.type === 'background' && o.enabled && !!getMask(doc.id, o.maskFile)) ?? null;
+
+/** Subject coverage (alpha) at the given scale: refined segmentation, then strokes (paint = subject, erase = background). */
+export function subjectMask(Skia: SkiaApi, draftId: string, op: BackgroundOp, scale: number, img: SkImage): SkImage | null {
+  const seg = getMask(draftId, op.maskFile);
+  if (!seg) return null;
+  const W = img.width(), H = img.height();
+  const surf = surface(Skia, W, H);
+  const canvas = surf.getCanvas();
+  canvas.clear(Skia.Color('transparent'));
+  const p = Skia.Paint();
+  const m = Skia.Matrix().scale(W / seg.width(), H / seg.height());
+  p.setShader(
+    effects(Skia).seg.makeShaderWithChildren(
+      [Math.max(W / seg.width(), H / seg.height())],
+      [seg.makeShaderOptions(CLAMP, CLAMP, LINEAR, MIP_NONE, m), img.makeShaderOptions(CLAMP, CLAMP, LINEAR, MIP_NONE)],
+    ),
+  );
+  canvas.drawRect(Skia.XYWHRect(0, 0, W, H), p);
+  drawStrokes(Skia, canvas, op.strokes, scale);
   surf.flush();
   return surf.makeImageSnapshot();
 }
@@ -141,24 +196,7 @@ export function renderMask(Skia: SkiaApi, op: RetouchOp, lo: SkImage | null, sca
     q.setImageFilter(Skia.ImageFilter.MakeBlur(k * 1.2, k * 1.2, CLAMP as never, null));
     canvas.drawImageRectOptions(region, Skia.XYWHRect(0, 0, region.width(), region.height()), Skia.XYWHRect(0, 0, W, H), LINEAR, MIP_NONE, q);
   }
-  for (const st of op.strokes) {
-    if (st.pts.length < 2) continue;
-    const r = st.r * scale;
-    const p = Skia.Paint();
-    p.setAntiAlias(true);
-    p.setColor(Skia.Color('white'));
-    p.setStyle(STROKE as never);
-    p.setStrokeCap(ROUND as never);
-    p.setStrokeJoin(ROUND as never);
-    p.setStrokeWidth(r * 2 * 0.75);
-    p.setMaskFilter(Skia.MaskFilter.MakeBlur(BLUR_NORMAL as never, Math.max(0.3, r * 0.25), false));
-    if (st.mode === 'erase') p.setBlendMode(DST_OUT as never);
-    const path = Skia.PathBuilder.Make();
-    path.moveTo(st.pts[0] * scale, st.pts[1] * scale);
-    if (st.pts.length === 2) path.lineTo(st.pts[0] * scale + 0.01, st.pts[1] * scale);
-    for (let i = 2; i + 1 < st.pts.length; i += 2) path.lineTo(st.pts[i] * scale, st.pts[i + 1] * scale);
-    canvas.drawPath(path.detach(), p);
-  }
+  drawStrokes(Skia, canvas, op.strokes, scale);
   surf.flush();
   return surf.makeImageSnapshot();
 }
@@ -171,7 +209,7 @@ export function renderFinal(Skia: SkiaApi, healed: SkImage, doc: ProjectDoc, opt
   const W = Math.max(1, Math.round(out.w * s)), H = Math.max(1, Math.round(out.h * s));
   const surf = surface(Skia, W, H);
   const canvas = surf.getCanvas();
-  canvas.clear(Skia.Color('black'));
+  canvas.clear(Skia.Color(opts.edits !== false && activeBackground(doc)?.mode === 'remove' ? 'transparent' : 'black'));
   const m = geometryMatrix(geo, doc.source.width, doc.source.height);
   // conjugate with the scale: scaled output = S · M · S⁻¹ applied to stage-A px
   canvas.concat(toSk(Skia, [m[0], m[1], m[2], m[3], m[4] * s, m[5] * s]));
@@ -208,6 +246,27 @@ export function readWindow(img: SkImage, cx: number, cy: number, half: number): 
 }
 
 export type { HealOp };
+
+function drawStrokes(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanvas']>, strokes: Stroke[], scale: number) {
+  for (const st of strokes) {
+    if (st.pts.length < 2) continue;
+    const r = st.r * scale;
+    const p = Skia.Paint();
+    p.setAntiAlias(true);
+    p.setColor(Skia.Color('white'));
+    p.setStyle(STROKE as never);
+    p.setStrokeCap(ROUND as never);
+    p.setStrokeJoin(ROUND as never);
+    p.setStrokeWidth(r * 2 * 0.75);
+    p.setMaskFilter(Skia.MaskFilter.MakeBlur(BLUR_NORMAL as never, Math.max(0.3, r * 0.25), false));
+    if (st.mode === 'erase') p.setBlendMode(DST_OUT as never);
+    const path = Skia.PathBuilder.Make();
+    path.moveTo(st.pts[0] * scale, st.pts[1] * scale);
+    if (st.pts.length === 2) path.lineTo(st.pts[0] * scale + 0.01, st.pts[1] * scale);
+    for (let i = 2; i + 1 < st.pts.length; i += 2) path.lineTo(st.pts[i] * scale, st.pts[i + 1] * scale);
+    canvas.drawPath(path.detach(), p);
+  }
+}
 
 const REGION_SIDE = 160;
 

@@ -4,7 +4,7 @@ import * as Sharing from 'expo-sharing';
 import { Skia, type SkImage } from '@shopify/react-native-skia';
 import type { ProjectDoc } from '../project/types';
 import { getGeometry, outputSize } from '../project/geometry';
-import { renderDoc, FORMAT_JPEG, FORMAT_PNG } from '../render/render';
+import { activeBackground, renderDoc, FORMAT_JPEG, FORMAT_PNG } from '../render/render';
 
 export type ExportFormat = 'jpeg' | 'png';
 export type ExportStage = 'rendering' | 'writing' | 'verifying' | 'saving';
@@ -24,7 +24,8 @@ export async function exportImage(
 ): Promise<{ file: File; width: number; height: number }> {
   onStage('rendering');
   await new Promise((r) => setTimeout(r, 16)); // let the status paint
-  const img = renderDoc(Skia, original, doc, { scale: 1 });
+  let img = renderDoc(Skia, original, doc, { scale: 1 });
+  if (format === 'jpeg' && hasTransparency(doc)) img = flatten(img); // JPEG has no alpha: white behind a removed background
   const bytes = img.encodeToBytes((format === 'png' ? FORMAT_PNG : FORMAT_JPEG) as never, 95);
   if (!bytes || bytes.length === 0) throw new Error('encode failed');
   onStage('writing');
@@ -39,6 +40,17 @@ export async function exportImage(
     throw new Error(`verify failed: ${back?.width()}x${back?.height()} != ${want.w}x${want.h}`);
   }
   return { file, width: want.w, height: want.h };
+}
+
+export const hasTransparency = (doc: ProjectDoc) => activeBackground(doc)?.mode === 'remove';
+
+function flatten(img: SkImage): SkImage {
+  const surf = Skia.Surface.MakeOffscreen(img.width(), img.height());
+  if (!surf) throw new Error('flatten surface failed');
+  surf.getCanvas().clear(Skia.Color('white'));
+  surf.getCanvas().drawImage(img, 0, 0);
+  surf.flush();
+  return surf.makeImageSnapshot();
 }
 
 export async function saveToPhotos(file: File): Promise<'ok' | 'denied'> {

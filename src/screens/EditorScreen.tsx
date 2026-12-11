@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkImageView, Line, Skia, type SkImage } from '@shopify/react-native-skia';
+import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkImageView, ImageShader, Line, Rect, Skia, type SkImage } from '@shopify/react-native-skia';
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { t } from '../i18n';
@@ -10,19 +10,21 @@ import { colors, font, touch } from '../ui/theme';
 import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
-import type { AdjustOp, AdjustParams, Aspect, GeometryOp, HealOp, Op, ProjectDoc, RetouchEffect, RetouchOp, Stroke } from '../project/types';
+import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, RetouchEffect, RetouchOp, Stroke } from '../project/types';
 import { newId, RETOUCH_DEFAULT, ZERO_ADJUST } from '../project/types';
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
-import { maskPreview, readWindow, renderFinal, renderHealed, skinRegion, toSk } from '../render/render';
+import { maskPreview, readWindow, renderFinal, renderHealed, skinRegion, subjectMask, toSk } from '../render/render';
+import { segmentPerson } from '../ml/segment';
 import { findHealSource, offsetFor } from '../render/healSource';
-import { loadOriginal, persist, writeThumb } from '../storage/drafts';
+import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
 
-type Tool = 'light' | 'retouch' | 'crop' | 'changes';
+type Tool = 'light' | 'retouch' | 'background' | 'crop' | 'changes';
 const TOOLS: { id: Tool; icon: IconName }[] = [
   { id: 'light', icon: 'light' },
   { id: 'retouch', icon: 'retouch' },
+  { id: 'background', icon: 'background' },
   { id: 'crop', icon: 'crop' },
   { id: 'changes', icon: 'changes' },
 ];
@@ -58,12 +60,13 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
   // ---------- load ----------
   useEffect(() => {
-    loadOriginal(initial).then(setOriginal, () => setLoadError(true));
+    loadOriginal(initial).then((img) => (setOriginal(img), setMaskRev((r) => r + 1)), () => setLoadError(true));
   }, [initial]);
 
   // Preview base: original downscaled once to preview size.
   const base = useMemo(() => (original ? renderHealed(Skia, original, { ...initial, ops: [] }, ps, false) : null), [original, initial, ps]);
-  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch'));
+  const [maskRev, setMaskRev] = useState(0); // bumps when a model mask is (re)loaded
+  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch' || o.type === 'background')) + maskRev;
   const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const display = useMemo(() => {
     if (!base || !healed) return null;
@@ -184,7 +187,9 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   };
 
   // ---------- masked retouch (smooth / redness / under-eye / teeth) ----------
-  const effectMode = tool === 'retouch' && rtool !== 'spot';
+  const bgop = ops.find((o): o is BackgroundOp => o.type === 'background') ?? null;
+  const bgPaint = tool === 'background' && !!bgop;
+  const effectMode = (tool === 'retouch' && rtool !== 'spot') || bgPaint;
   const rop = rtool === 'spot' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
   const newRetouch = (effect: RetouchEffect): RetouchOp => ({ id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect] });
   const pickRtool = (r: RTool) => {
@@ -208,6 +213,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     const cur = rop ?? newRetouch(rtool as RetouchEffect);
     return replaceOp(hist.present, { ...cur, ...patch });
   };
+  const withStrokes = (st: Stroke): Op[] =>
+    bgPaint && bgop ? replaceOp(hist.present, { ...bgop, strokes: [...bgop.strokes, st] }) : withRop({ strokes: [...(rop?.strokes ?? []), st] });
   const stroke = useRef<{ st: Stroke; last: number } | null>(null);
   const paintBegin = (x: number, y: number) => {
     const o = screenToOrig(x, y);
@@ -225,21 +232,62 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     const now = Date.now();
     if (now - cur.last < 70) return; // throttle full re-render while painting
     cur.last = now;
-    previewOps(withRop({ strokes: [...(rop?.strokes ?? []), { ...cur.st, pts: [...cur.st.pts] }] }));
+    previewOps(withStrokes({ ...cur.st, pts: [...cur.st.pts] }));
   };
   const paintEnd = () => {
     const cur = stroke.current;
     stroke.current = null;
     setFinger(null);
     if (!cur) return;
-    commitOps(withRop({ strokes: [...(rop?.strokes ?? []), cur.st] }));
+    commitOps(withStrokes(cur.st));
     tick();
   };
   const maskImg = useMemo(
-    () => (showMask && effectMode && rop && healed ? maskPreview(Skia, rop, healed, ps, W, H) : null),
-    [showMask, effectMode, rop, healed, ps, W, H],
+    () => {
+      if (!showMask || !healed) return null;
+      if (bgPaint && bgop) return subjectMask(Skia, initial.id, bgop, ps, base ?? healed);
+      return effectMode && rop ? maskPreview(Skia, rop, healed, ps, W, H) : null;
+    },
+    [showMask, effectMode, bgPaint, bgop, rop, healed, ps, W, H, initial.id, maskRev], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const maskMatrix = useMemo(() => toSk(Skia, [m[0], m[1], m[2], m[3], m[4] * ps, m[5] * ps]), [m, ps]);
+
+  // ---------- background ----------
+  const [seg, setSeg] = useState<'idle' | 'busy' | 'none' | 'error'>('idle');
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+  const findSubject = async () => {
+    if (!original || seg === 'busy') return;
+    setSeg('busy');
+    try {
+      const res = await segmentPerson(base ?? original);
+      if (res.coverage < 0.01) return setSeg('none');
+      const id = newId('bg');
+      const file = `seg-${id}.png`;
+      await saveMask(initial, file, res.mask);
+      if (!alive.current) return; // editor closed / other photo opened meanwhile: never land in another draft
+      setMaskRev((r) => r + 1);
+      const op: BackgroundOp = { id, type: 'background', enabled: true, mode: 'blur', amount: 0.5, maskFile: file, strokes: [] };
+      setHist((h) => commit(h, [...h.present.filter((o) => o.type !== 'background'), op]));
+      setSeg('idle');
+      tick();
+    } catch {
+      setSeg('error');
+    }
+  };
+  const withBg = (patch: Partial<BackgroundOp>): Op[] => (bgop ? replaceOp(hist.present, { ...bgop, ...patch }) : hist.present);
+  const checker = useMemo(() => {
+    const surf = Skia.Surface.Make(16, 16)!;
+    const c = surf.getCanvas();
+    c.clear(Skia.Color('#3a3f44'));
+    const p = Skia.Paint();
+    p.setColor(Skia.Color('#2a2e32'));
+    c.drawRect(Skia.XYWHRect(0, 0, 8, 8), p);
+    c.drawRect(Skia.XYWHRect(8, 8, 8, 8), p);
+    surf.flush();
+    return surf.makeImageSnapshot();
+  }, []);
+  const transparentBg = !showBefore && bgop?.enabled && bgop.mode === 'remove';
 
   // ---------- gestures ----------
   const pinch = usePinchGesture({
@@ -338,6 +386,11 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           <GestureDetector gesture={gestures}>
             <Canvas style={{ flex: 1 }} accessible accessibilityLabel={showBefore ? `${t.compare}: før` : t.appName}>
               <Group transform={transform}>
+                {transparentBg && (
+                  <Rect x={0} y={0} width={pw} height={ph}>
+                    <ImageShader image={checker} tx="repeat" ty="repeat" />
+                  </Rect>
+                )}
                 <SkImageView image={display} x={0} y={0} width={pw} height={ph} />
                 {maskImg && (
                   <Group matrix={maskMatrix} opacity={0.45}>
@@ -501,6 +554,48 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
               </View>
             </View>
           )}
+          {tool === 'background' && (
+            <View style={{ flex: 1 }}>
+              {!bgop ? (
+                <>
+                  <Text style={s.hint}>{seg === 'none' ? t.bgNone : seg === 'error' ? t.bgError : t.bgHint}</Text>
+                  <Pressable style={({ pressed }) => [s.cta, pressed && { opacity: 0.85 }]} onPress={findSubject} disabled={seg === 'busy'} accessibilityRole="button" accessibilityLabel={t.findSubject}>
+                    {seg === 'busy' ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="background" color={colors.accentInk} />}
+                    <Text style={s.ctaText}>{seg === 'busy' ? t.finding : t.findSubject}</Text>
+                  </Pressable>
+                  <Text style={[s.hint, { marginTop: 10 }]}>{t.onDevice}</Text>
+                </>
+              ) : (
+                <>
+                  <View style={s.rowBtns}>
+                    <Segmented value={bgop.mode} options={[{ id: 'blur', label: t.bgBlur }, { id: 'remove', label: t.bgRemove }]} onChange={(v) => commitOps(withBg({ mode: v as BackgroundOp['mode'] }))} />
+                  </View>
+                  {bgop.mode === 'blur' ? (
+                    <Slider
+                      label={t.blurAmount}
+                      value={bgop.amount}
+                      min={0}
+                      max={1}
+                      zero={0.5}
+                      format={(v) => `${Math.round(v * 100)} %`}
+                      onChange={(v) => previewOps(withBg({ amount: v }))}
+                      onCommit={(v) => commitOps(withBg({ amount: v }))}
+                    />
+                  ) : (
+                    <Text style={[s.hint, { minHeight: 0, marginVertical: 8 }]}>{t.removeHint}</Text>
+                  )}
+                  <View style={s.rowBtns}>
+                    <Segmented value={brushMode} options={[{ id: 'paint', label: t.addSubject }, { id: 'erase', label: t.removeSubject }]} onChange={(v) => setBrushMode(v as Stroke['mode'])} />
+                    <BrushSizes value={brush} onChange={setBrush} />
+                  </View>
+                  <View style={s.rowBtns}>
+                    <Chip small label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
+                    <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, bgop.id))} />
+                  </View>
+                </>
+              )}
+            </View>
+          )}
           {tool === 'changes' && <ChangesList ops={hist.present} onChange={commitOps} />}
         </View>
       )}
@@ -537,7 +632,7 @@ function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => vo
   return (
     <ScrollView style={{ maxHeight: 220 }}>
       {ops.map((o) => {
-        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'adjust' ? t.lightChange : t.cropChange;
+        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'background' ? t.tools.background : o.type === 'adjust' ? t.lightChange : t.cropChange;
         return (
           <View key={o.id} style={s.changeRow}>
             <Text style={[s.changeText, !o.enabled && { color: colors.textDim }]}>{label}</Text>
@@ -625,6 +720,8 @@ const s = StyleSheet.create({
   seg: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 18, padding: 3 },
   segItem: { minHeight: 32, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
   segOn: { backgroundColor: colors.accent },
+  cta: { minHeight: 52, borderRadius: 14, backgroundColor: colors.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
+  ctaText: { color: colors.accentInk, fontSize: 16, fontWeight: '600' },
   sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.text, fontSize: font.small },
   tools: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },

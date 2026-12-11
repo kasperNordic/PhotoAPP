@@ -8,6 +8,7 @@
  * Render order (identical for preview and export):
  *   1. heal ops, in array order, each sampling the result of the previous ones (orig-px space)
  *   1b. retouch ops, in array order, each masked by its own strokes (orig-px space)
+ *   1c. background op (blur or remove behind the subject), orig-px space
  *   2. adjust op (per-pixel colour), still orig-px space
  *   3. geometry op (quarter turns, straighten, crop) maps orig-px -> output px
  */
@@ -108,7 +109,23 @@ export const RETOUCH_DEFAULT: Record<RetouchEffect, { strength: number; auto: bo
   teeth: { strength: 0.3, auto: false },
 };
 
-export type Op = HealOp | RetouchOp | AdjustOp | GeometryOp;
+/**
+ * Background: subject mask from the on-device segmentation model (PNG in the draft folder,
+ * low-res confidence) refined at render time, plus brush strokes (paint = subject, erase = background).
+ */
+export interface BackgroundOp {
+  id: OpId;
+  type: 'background';
+  enabled: boolean;
+  mode: 'blur' | 'remove';
+  /** blur amount 0..1 */
+  amount: number;
+  /** file name of the segmentation mask in the draft folder */
+  maskFile: string;
+  strokes: Stroke[];
+}
+
+export type Op = HealOp | RetouchOp | BackgroundOp | AdjustOp | GeometryOp;
 
 export interface ProjectDoc {
   format: 1;
