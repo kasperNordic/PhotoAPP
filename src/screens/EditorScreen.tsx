@@ -19,6 +19,7 @@ import { segmentPerson } from '../ml/segment';
 import { findHealSource, offsetFor } from '../render/healSource';
 import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
+import { quickFinish } from '../editor/quickFinish';
 
 type Tool = 'light' | 'retouch' | 'background' | 'crop' | 'changes';
 const TOOLS: { id: Tool; icon: IconName }[] = [
@@ -289,6 +290,16 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   }, []);
   const transparentBg = !showBefore && bgop?.enabled && bgop.mode === 'remove';
 
+  // ---------- quick finish ----------
+  const [finishNote, setFinishNote] = useState(false);
+  const runQuickFinish = () => {
+    if (!healed) return;
+    commitOps(quickFinish(Skia, healed, ps, hist.present)); // one undo step for the whole suggestion
+    tick();
+    setFinishNote(true);
+    setTimeout(() => setFinishNote(false), 3500);
+  };
+
   // ---------- gestures ----------
   const pinch = usePinchGesture({
     onUpdate: (e) => {
@@ -431,6 +442,19 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
               )}
             </Canvas>
           </GestureDetector>
+        )}
+        {display && (
+          <View style={s.finishWrap} pointerEvents="box-none">
+            <Pressable style={({ pressed }) => [s.finish, pressed && { opacity: 0.8 }]} onPress={runQuickFinish} accessibilityRole="button" accessibilityLabel={t.quickFinish} accessibilityHint={t.quickFinishHint}>
+              <Icon name="sparkle" size={18} color={colors.accent} />
+              <Text style={s.finishText}>{t.quickFinish}</Text>
+            </Pressable>
+            {finishNote && (
+              <Text style={s.finishNote} accessibilityLiveRegion="polite">
+                {t.quickFinishDone}
+              </Text>
+            )}
+          </View>
         )}
         <Pressable
           style={[s.compare, showBefore && { backgroundColor: colors.accent }]}
@@ -720,6 +744,10 @@ const s = StyleSheet.create({
   seg: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 18, padding: 3 },
   segItem: { minHeight: 32, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
   segOn: { backgroundColor: colors.accent },
+  finishWrap: { position: 'absolute', left: 12, bottom: 12, right: 76, flexDirection: 'column-reverse', alignItems: 'flex-start', gap: 6 },
+  finish: { alignSelf: 'flex-start', minHeight: touch, paddingHorizontal: 16, borderRadius: touch / 2, backgroundColor: 'rgba(20,22,24,0.82)', flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  finishText: { color: colors.text, fontSize: font.body, fontWeight: '600' },
+  finishNote: { color: colors.text, fontSize: font.small, backgroundColor: 'rgba(20,22,24,0.82)', alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, overflow: 'hidden' },
   cta: { minHeight: 52, borderRadius: 14, backgroundColor: colors.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
   ctaText: { color: colors.accentInk, fontSize: 16, fontWeight: '600' },
   sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
