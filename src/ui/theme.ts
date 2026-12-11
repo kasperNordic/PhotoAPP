@@ -7,6 +7,7 @@ export const colors = {
   textDim: '#A9A49B',
   accent: '#86CDB4', // muted mint
   accentInk: '#0F1A16',
+  accentSoft: 'rgba(134,205,180,0.14)',
   danger: '#E58C7E',
 };
 export const touch = 48; // ≥44pt iOS, ≥48dp Android

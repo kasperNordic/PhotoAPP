@@ -371,7 +371,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                     <Group transform={[{ translateX: loupe.c.x }, { translateY: loupe.c.y }, { scale: loupe.K }, { translateX: -loupe.pp.x }, { translateY: -loupe.pp.y }]}>
                       <SkImageView image={display} x={0} y={0} width={pw} height={ph} />
                     </Group>
-                    <Circle cx={loupe.c.x} cy={loupe.c.y} r={effectMode ? brush * (loupe.K / k()) : 3} color={colors.text} style="stroke" strokeWidth={1.5} />
+                    <Circle cx={loupe.c.x} cy={loupe.c.y} r={effectMode ? Math.min(LOUPE - 6, brush * (loupe.K / k())) : 3} color={colors.text} style="stroke" strokeWidth={1.5} />
                   </Group>
                   <Circle cx={loupe.c.x} cy={loupe.c.y} r={LOUPE} color={colors.text} style="stroke" strokeWidth={2} />
                 </Group>
@@ -416,15 +416,17 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             </ScrollView>
           )}
           {tool === 'retouch' && (
-            <View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+            <View style={{ flex: 1 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 48 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
                 {RTOOLS.map((r) => (
-                  <Chip key={r} label={t.rtool[r]} active={rtool === r} onPress={() => pickRtool(r)} />
+                  <Chip key={r} label={t.rtool[r]} icon={r} active={rtool === r} onPress={() => pickRtool(r)} />
                 ))}
               </ScrollView>
+              <Text style={s.hint} numberOfLines={2}>
+                {rtool === 'spot' ? t.spotHint : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
+              </Text>
               {rtool !== 'spot' ? (
                 <>
-                  <Text style={s.hint}>{noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}</Text>
                   {rop && (
                     <Slider
                       label={t.strength}
@@ -437,19 +439,21 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                       onCommit={(v) => commitOps(withRop({ strength: v }))}
                     />
                   )}
-                  <Slider label={t.brushSize} value={brush} min={10} max={80} zero={28} format={(v) => `${Math.round(v)}`} onChange={setBrush} onCommit={setBrush} />
                   <View style={s.rowBtns}>
-                    <Chip label={t.brush} active={brushMode === 'paint'} onPress={() => setBrushMode('paint')} />
-                    <Chip label={t.eraser} active={brushMode === 'erase'} onPress={() => setBrushMode('erase')} />
-                    {RETOUCH_DEFAULT[rtool].auto && rop?.seed && <Chip label={t.autoSkin} icon={rop.auto ? 'check' : undefined} active={rop.auto} onPress={() => commitOps(withRop({ auto: !rop.auto }))} />}
-                    <Chip label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
-                    {rop && <Chip label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, rop.id))} />}
+                    <Segmented
+                      value={brushMode}
+                      options={[{ id: 'paint', label: t.brush }, { id: 'erase', label: t.eraser }]}
+                      onChange={(v) => setBrushMode(v as Stroke['mode'])}
+                    />
+                    <BrushSizes value={brush} onChange={setBrush} />
+                  </View>
+                  <View style={s.rowBtns}>
+                    {RETOUCH_DEFAULT[rtool].auto && rop?.seed && <Chip small label={t.autoSkin} icon={rop.auto ? 'check' : undefined} active={rop.auto} onPress={() => commitOps(withRop({ auto: !rop.auto }))} />}
+                    <Chip small label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
+                    {rop && <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, rop.id))} />}
                   </View>
                 </>
-              ) : (
-              <>
-              <Text style={s.hint}>{t.spotHint}</Text>
-              {sel ? (
+              ) : sel ? (
                 <>
                   <Slider
                     label={t.strength}
@@ -462,15 +466,16 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                     onCommit={(v) => commitOps(replaceOp(hist.present, { ...sel, strength: v }))}
                   />
                   <View style={s.rowBtns}>
-                    <Chip label={sel.enabled ? t.on : t.off} icon={sel.enabled ? 'eye' : 'eyeOff'} onPress={() => commitOps(replaceOp(hist.present, { ...sel, enabled: !sel.enabled }))} />
-                    <Chip label={t.removeSpot} icon="trash" onPress={() => (commitOps(removeOp(hist.present, sel.id)), setSelected(null))} />
-                    <Chip label={t.close} icon="check" onPress={() => setSelected(null)} />
+                    <Chip small label={sel.enabled ? t.on : t.off} icon={sel.enabled ? 'eye' : 'eyeOff'} onPress={() => commitOps(replaceOp(hist.present, { ...sel, enabled: !sel.enabled }))} />
+                    <Chip small label={t.removeSpot} icon="trash" onPress={() => (commitOps(removeOp(hist.present, sel.id)), setSelected(null))} />
+                    <Chip small label={t.close} icon="check" onPress={() => setSelected(null)} />
                   </View>
                 </>
               ) : (
-                <Slider label={t.brushSize} value={brush} min={10} max={80} zero={28} format={(v) => `${Math.round(v)}`} onChange={setBrush} onCommit={setBrush} />
-              )}
-              </>
+                <View style={s.rowBtns}>
+                  <Text style={s.label}>{t.brushSize}</Text>
+                  <BrushSizes value={brush} onChange={setBrush} />
+                </View>
               )}
             </View>
           )}
@@ -510,6 +515,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             accessibilityState={{ selected: tool === tl.id }}
             accessibilityLabel={t.tools[tl.id]}
           >
+            <View style={[s.toolDot, tool === tl.id && { backgroundColor: colors.accent }]} />
             <Icon name={tl.icon} color={tool === tl.id ? colors.accent : colors.text} />
             <Text style={[s.toolText, tool === tl.id && { color: colors.accent }]}>{t.tools[tl.id]}</Text>
           </Pressable>
@@ -522,6 +528,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 }
 
 const lastTap = { current: 0 };
+// fixed so the photo never jumps when switching tools or effects
+const PANEL_H = 262;
 
 function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => void }) {
   if (!ops.length) return <Text style={s.hint}>{t.changesEmpty}</Text>;
@@ -550,9 +558,48 @@ function Btn({ icon, label, onPress, disabled }: { icon: IconName; label: string
   );
 }
 
-function Chip({ label, icon, onPress, active }: { label: string; icon?: IconName; onPress: () => void; active?: boolean }) {
+const BRUSHES = [16, 28, 48];
+function BrushSizes({ value, onChange }: { value: number; onChange: (v: number) => void }) {
   return (
-    <Pressable style={[s.chip, active && { borderColor: colors.accent }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active }}>
+    <View style={{ flexDirection: 'row', gap: 4, marginLeft: 'auto' }}>
+      {BRUSHES.map((b, i) => (
+        <Pressable
+          key={b}
+          style={s.sizeBtn}
+          onPress={() => onChange(b)}
+          accessibilityRole="button"
+          accessibilityLabel={`${t.brushSize} ${t.sizes[i]}`}
+          accessibilityState={{ selected: value === b }}
+        >
+          <View style={{ width: 8 + i * 7, height: 8 + i * 7, borderRadius: 12, backgroundColor: value === b ? colors.accent : colors.textDim }} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function Segmented({ value, options, onChange }: { value: string; options: { id: string; label: string }[]; onChange: (id: string) => void }) {
+  return (
+    <View style={s.seg} accessibilityRole="radiogroup">
+      {options.map((o) => (
+        <Pressable key={o.id} style={[s.segItem, value === o.id && s.segOn]} onPress={() => onChange(o.id)} accessibilityRole="radio" accessibilityState={{ checked: value === o.id }} accessibilityLabel={o.label}>
+          <Text style={[s.chipText, value === o.id && { color: colors.accentInk, fontWeight: '600' }]}>{o.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function Chip({ label, icon, onPress, active, small }: { label: string; icon?: IconName; onPress: () => void; active?: boolean; small?: boolean }) {
+  return (
+    <Pressable
+      style={({ pressed }) => [s.chip, small && s.chipSmall, active && s.chipOn, pressed && { opacity: 0.7 }]}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: !!active }}
+      hitSlop={small ? 4 : 0}
+    >
       {icon && <Icon name={icon} size={18} color={active ? colors.accent : colors.text} />}
       <Text style={[s.chipText, active && { color: colors.accent }]}>{label}</Text>
     </Pressable>
@@ -568,13 +615,21 @@ const s = StyleSheet.create({
   save: { minHeight: 40, paddingHorizontal: 18, borderRadius: 20, backgroundColor: colors.accent, justifyContent: 'center', marginLeft: 8 },
   saveText: { color: colors.accentInk, fontSize: font.body, fontWeight: '600' },
   compare: { position: 'absolute', right: 12, bottom: 12, width: touch, height: touch, borderRadius: touch / 2, backgroundColor: colors.surfaceHi, alignItems: 'center', justifyContent: 'center' },
-  panel: { backgroundColor: colors.surface, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  hint: { color: colors.textDim, fontSize: font.small, marginBottom: 6 },
-  rowBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginVertical: 6 },
-  chip: { minHeight: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: colors.line, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  panel: { height: PANEL_H, backgroundColor: colors.surface, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  hint: { color: colors.textDim, fontSize: font.small, lineHeight: 18, marginBottom: 2, minHeight: 36 },
+  label: { color: colors.text, fontSize: font.body },
+  rowBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginVertical: 4 },
+  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: colors.surfaceHi, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chipSmall: { minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: 'transparent', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  chipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
+  seg: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 18, padding: 3 },
+  segItem: { minHeight: 32, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
+  segOn: { backgroundColor: colors.accent },
+  sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.text, fontSize: font.small },
   tools: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
-  tool: { flex: 1, minHeight: 56, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  tool: { flex: 1, minHeight: 60, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  toolDot: { width: 18, height: 3, borderRadius: 2, marginBottom: 3, backgroundColor: 'transparent' },
   toolText: { color: colors.text, fontSize: 12 },
   changeRow: { flexDirection: 'row', alignItems: 'center' },
   changeText: { color: colors.text, fontSize: font.body, flex: 1 },
