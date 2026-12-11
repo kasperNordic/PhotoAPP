@@ -10,7 +10,7 @@ import { colors, font, touch } from '../ui/theme';
 import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
-import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, RetouchEffect, RetouchOp, Stroke } from '../project/types';
+import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, Push, RetouchEffect, RetouchOp, Stroke, WarpOp } from '../project/types';
 import { LOOK_EFFECTS, LOOK_PALETTE, newId, RETOUCH_DEFAULT, ZERO_ADJUST, type LookEffect } from '../project/types';
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
@@ -31,7 +31,8 @@ const TOOLS: { id: Tool; icon: IconName }[] = [
   { id: 'changes', icon: 'changes' },
 ];
 
-type RTool = 'spot' | RetouchEffect;
+type RTool = 'spot' | 'reshape' | RetouchEffect;
+const LOOK_TOOLS: RTool[] = [...LOOK_EFFECTS, 'reshape'];
 const RTOOLS: RTool[] = ['spot', 'smooth', 'redness', 'undereye', 'teeth'];
 const isLook = (r: RTool): r is LookEffect => (LOOK_EFFECTS as string[]).includes(r);
 
@@ -69,7 +70,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   // Preview base: original downscaled once to preview size.
   const base = useMemo(() => (original ? renderHealed(Skia, original, { ...initial, ops: [] }, ps, false) : null), [original, initial, ps]);
   const [maskRev, setMaskRev] = useState(0); // bumps when a model mask is (re)loaded
-  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch' || o.type === 'background')) + maskRev;
+  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch' || o.type === 'background' || o.type === 'warp')) + maskRev;
   const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const display = useMemo(() => {
     if (!base || !healed) return null;
@@ -193,7 +194,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const bgop = ops.find((o): o is BackgroundOp => o.type === 'background') ?? null;
   const bgPaint = tool === 'background' && !!bgop;
   const effectMode = (tool === 'retouch' && rtool !== 'spot' && !isLook(rtool)) || (tool === 'look' && isLook(rtool)) || bgPaint;
-  const rop = rtool === 'spot' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
+  const rop = rtool === 'spot' || rtool === 'reshape' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
   const newRetouch = (effect: RetouchEffect): RetouchOp => ({
     id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect], ...(isLook(effect) ? { color: LOOK_PALETTE[effect][0] } : {}),
   });
@@ -245,6 +246,38 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     setFinger(null);
     if (!cur) return;
     commitOps(withStrokes(cur.st));
+    tick();
+  };
+  // ---------- form (warp) ----------
+  const reshape = tool === 'look' && rtool === 'reshape';
+  const wop = ops.find((o): o is WarpOp => o.type === 'warp') ?? null;
+  const withPush = (p: Push): Op[] => {
+    const cur = hist.present.find((o): o is WarpOp => o.type === 'warp');
+    return replaceOp(hist.present, cur ? { ...cur, pushes: [...cur.pushes, p] } : { id: newId('wp'), type: 'warp', enabled: true, pushes: [p] });
+  };
+  const push = useRef<{ p: Push; last: number } | null>(null);
+  const pushBegin = (x: number, y: number) => {
+    const o = screenToOrig(x, y);
+    push.current = { p: { x: o.x, y: o.y, dx: 0, dy: 0, r: (brush * 2.2) / (k() * ps) }, last: 0 };
+    setFinger({ x, y });
+  };
+  const pushMove = (x: number, y: number) => {
+    const cur = push.current;
+    if (!cur) return;
+    setFinger({ x, y });
+    const o = screenToOrig(x, y);
+    cur.p = { ...cur.p, dx: o.x - cur.p.x, dy: o.y - cur.p.y };
+    const now = Date.now();
+    if (now - cur.last < 60) return;
+    cur.last = now;
+    previewOps(withPush(cur.p));
+  };
+  const pushEnd = () => {
+    const cur = push.current;
+    push.current = null;
+    setFinger(null);
+    if (!cur || Math.hypot(cur.p.dx, cur.p.dy) < 0.5) return setHist(cancelDraft);
+    commitOps(withPush(cur.p));
     tick();
   };
   const maskImg = useMemo(
@@ -317,7 +350,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     },
   });
   const nav = usePanGesture({
-    minPointers: tool === 'retouch' ? 2 : 1,
+    // one finger edits in brush tools, so panning needs two there
+    minPointers: tool === 'retouch' || tool === 'look' || bgPaint ? 2 : 1,
     onUpdate: (e) => {
       'worklet';
       tx.value += e.changeX;
@@ -326,7 +360,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   });
   const tap = useTapGesture({
     runOnJS: true,
-    enabled: tool === 'retouch' && (rtool === 'spot' || RETOUCH_DEFAULT[rtool].auto) && !showBefore,
+    enabled: tool === 'retouch' && (rtool === 'spot' || (rtool !== 'reshape' && RETOUCH_DEFAULT[rtool].auto)) && !showBefore,
     onActivate: (e) => (rtool === 'spot' ? addHeal(e.x, e.y) : pickFace(e.x, e.y)),
   });
   const marker = usePanGesture({
@@ -352,7 +386,18 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
       if (stroke.current) (stroke.current = null), setFinger(null), setHist(cancelDraft);
     },
   });
-  const gestures = useSimultaneousGestures(pinch, nav, tap, marker, paint);
+  const pusher = usePanGesture({
+    runOnJS: true,
+    maxPointers: 1,
+    enabled: reshape && !showBefore,
+    onActivate: (e) => pushBegin(e.x, e.y),
+    onUpdate: (e) => pushMove(e.x, e.y),
+    onDeactivate: () => pushEnd(),
+    onFinalize: () => {
+      if (push.current) (push.current = null), setFinger(null), setHist(cancelDraft);
+    },
+  });
+  const gestures = useSimultaneousGestures(pinch, nav, tap, marker, paint, pusher);
 
   // ---------- light ----------
   const adjust = ops.find((o): o is AdjustOp => o.type === 'adjust');
@@ -499,8 +544,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           {(tool === 'retouch' || tool === 'look') && (
             <View style={{ flex: 1 }}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 48 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
-                {(tool === 'look' ? LOOK_EFFECTS : RTOOLS).map((r) => (
-                  <Chip key={r} label={t.rtool[r]} icon={isLook(r) ? undefined : r} active={rtool === r} onPress={() => pickRtool(r)} />
+                {(tool === 'look' ? LOOK_TOOLS : RTOOLS).map((r) => (
+                  <Chip key={r} label={t.rtool[r]} icon={isLook(r) ? undefined : r === 'reshape' ? 'reshape' : r} active={rtool === r} onPress={() => pickRtool(r)} />
                 ))}
               </ScrollView>
               {isLook(rtool) && rop ? (
@@ -523,10 +568,16 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                 </View>
               ) : (
               <Text style={s.hint} numberOfLines={2}>
-                {rtool === 'spot' ? t.spotHint : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
+                {rtool === 'spot' ? t.spotHint : rtool === 'reshape' ? t.rtoolHint.reshape : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
               </Text>
               )}
-              {rtool !== 'spot' ? (
+              {rtool === 'reshape' ? (
+                <View style={s.rowBtns}>
+                  <Text style={s.label}>{t.brushSize}</Text>
+                  <BrushSizes value={brush} onChange={setBrush} />
+                  {wop && <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, wop.id))} />}
+                </View>
+              ) : rtool !== 'spot' ? (
                 <>
                   {rop && (
                     <Slider
@@ -656,7 +707,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             onPress={() => {
               setTool((cur) => (cur === tl.id ? null : tl.id));
               if (tl.id === 'look' && !isLook(rtool)) setRtool('lips');
-              if (tl.id === 'retouch' && isLook(rtool)) setRtool('spot');
+              if (tl.id === 'retouch' && (isLook(rtool) || rtool === 'reshape')) setRtool('spot');
             }}
             accessibilityRole="tab"
             accessibilityState={{ selected: tool === tl.id }}
@@ -684,7 +735,7 @@ function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => vo
   return (
     <ScrollView style={{ maxHeight: 220 }}>
       {ops.map((o) => {
-        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'background' ? t.tools.background : o.type === 'adjust' ? t.lightChange : t.cropChange;
+        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'background' ? t.tools.background : o.type === 'warp' ? t.rtool.reshape : o.type === 'adjust' ? t.lightChange : t.cropChange;
         return (
           <View key={o.id} style={s.changeRow}>
             <Text style={[s.changeText, !o.enabled && { color: colors.textDim }]}>{label}</Text>

@@ -1,9 +1,9 @@
 import type { Skia as SkiaValue, SkImage, SkRuntimeEffect, SkSurface } from '@shopify/react-native-skia';
 type SkiaApi = typeof SkiaValue;
-import type { AdjustOp, BackgroundOp, HealOp, ProjectDoc, RetouchOp, Stroke } from '../project/types';
+import { MAX_PUSH, type AdjustOp, type BackgroundOp, type HealOp, type ProjectDoc, type RetouchOp, type Stroke } from '../project/types';
 import { getMask } from './maskStore';
 import { geometryMatrix, getGeometry, outputSize, type Mat } from '../project/geometry';
-import { ADJUST_SKSL, BGCOMP_SKSL, BGONLY_SKSL, HEAL_SKSL, RETOUCH_SKSL, SEG_SKSL, SKIN_SKSL } from './shaders';
+import { ADJUST_SKSL, BGCOMP_SKSL, BGONLY_SKSL, HEAL_SKSL, RETOUCH_SKSL, SEG_SKSL, SKIN_SKSL, WARP_SKSL } from './shaders';
 import type { Window } from './healSource';
 
 // Numeric enum values from @shopify/react-native-skia (kept literal so this file also runs headless in Node tests).
@@ -29,6 +29,7 @@ interface Effects {
   seg: SkRuntimeEffect;
   bgonly: SkRuntimeEffect;
   bgcomp: SkRuntimeEffect;
+  warp: SkRuntimeEffect;
 }
 const cache = new WeakMap<object, Effects>();
 function effects(Skia: SkiaApi): Effects {
@@ -41,8 +42,9 @@ function effects(Skia: SkiaApi): Effects {
     const seg = Skia.RuntimeEffect.Make(SEG_SKSL);
     const bgonly = Skia.RuntimeEffect.Make(BGONLY_SKSL);
     const bgcomp = Skia.RuntimeEffect.Make(BGCOMP_SKSL);
-    if (!heal || !adjust || !retouch || !skin || !seg || !bgonly || !bgcomp) throw new Error('shader compile failed');
-    e = { heal, adjust, retouch, skin, seg, bgonly, bgcomp };
+    const warp = Skia.RuntimeEffect.Make(WARP_SKSL);
+    if (!heal || !adjust || !retouch || !skin || !seg || !bgonly || !bgcomp || !warp) throw new Error('shader compile failed');
+    e = { heal, adjust, retouch, skin, seg, bgonly, bgcomp, warp };
     cache.set(Skia, e);
   }
   return e;
@@ -136,6 +138,21 @@ export function renderHealed(Skia: SkiaApi, original: SkImage, doc: ProjectDoc, 
       p.setShader(effects(Skia).bgcomp.makeShaderWithChildren([bgop.mode === 'remove' ? 1 : 0], [sh(snap), sh(fg), sh(bg)]));
       p.setBlendMode(1 as never); // Src: replace, so "remove" leaves real transparency
       canvas.drawRect(Skia.XYWHRect(0, 0, W, H), p);
+    }
+    for (const op of doc.ops) {
+      if (op.type !== 'warp' || !op.enabled) continue;
+      for (const push of op.pushes) {
+        const len = Math.hypot(push.dx, push.dy);
+        if (len === 0 || push.r <= 0) continue;
+        const k = Math.min(1, (MAX_PUSH * push.r) / len); // cap: no folding, stays a gentle nudge
+        const cx = push.x * sx, cy = push.y * sy, dx = push.dx * k * sx, dy = push.dy * k * sy, r = push.r * sx;
+        surf.flush();
+        const snap = surf.makeImageSnapshot();
+        const p = Skia.Paint();
+        p.setShader(effects(Skia).warp.makeShaderWithChildren([cx, cy, dx, dy, r], [snap.makeShaderOptions(CLAMP, CLAMP, LINEAR, MIP_NONE)]));
+        p.setBlendMode(1 as never); // Src: keep alpha exact on transparent exports
+        canvas.drawRect(Skia.XYWHRect(cx + dx / 2 - r, cy + dy / 2 - r, 2 * r, 2 * r), p);
+      }
     }
   }
   surf.flush();

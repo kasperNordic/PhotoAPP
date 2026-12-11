@@ -171,3 +171,19 @@ half4 main(float2 p) {
   float3 bc = b.a > 0.001 ? float3(b.rgb) / float(b.a) : float3(c.rgb);
   return half4(half3(mix(bc, float3(c.rgb), f)), 1.0);
 }`;
+
+/**
+ * Form push: samples the snapshot backwards along the drag, with a smooth (1-t²)² falloff
+ * that is exactly zero at radius r, so everything outside the circle is untouched.
+ */
+export const WARP_SKSL = `
+uniform shader img;
+uniform float2 c;
+uniform float2 d;
+uniform float r;
+half4 main(float2 p) {
+  float t = clamp(distance(p, c + d * 0.5) / r, 0.0, 1.0);
+  float f = 1.0 - t * t;
+  f = f * f;
+  return img.eval(p - d * f);
+}`;

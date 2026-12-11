@@ -9,6 +9,7 @@
  *   1. heal ops, in array order, each sampling the result of the previous ones (orig-px space)
  *   1b. retouch ops, in array order, each masked by its own strokes (orig-px space)
  *   1c. background op (blur or remove behind the subject), orig-px space
+ *   1d. warp op (Form), last in orig-px space so it moves the finished pixels
  *   2. adjust op (per-pixel colour), still orig-px space
  *   3. geometry op (quarter turns, straighten, crop) maps orig-px -> output px
  */
@@ -142,7 +143,24 @@ export interface BackgroundOp {
   strokes: Stroke[];
 }
 
-export type Op = HealOp | RetouchOp | BackgroundOp | AdjustOp | GeometryOp;
+/** One drag of the Form tool: content at (x,y) moves by (dx,dy) inside radius r (orig-px). */
+export interface Push {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  r: number;
+}
+/** Form: gentle local reshaping. Displacement is capped (MAX_PUSH·r) and exactly zero outside r. */
+export interface WarpOp {
+  id: OpId;
+  type: 'warp';
+  enabled: boolean;
+  pushes: Push[];
+}
+export const MAX_PUSH = 0.3;
+
+export type Op = HealOp | RetouchOp | BackgroundOp | WarpOp | AdjustOp | GeometryOp;
 
 export interface ProjectDoc {
   format: 1;

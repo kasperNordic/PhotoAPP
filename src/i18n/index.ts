@@ -40,7 +40,7 @@ const da = {
   strength: 'Styrke',
   autoSource: 'Auto-kilde',
   removeSpot: 'Fjern plet',
-  rtool: { spot: 'Pletter', smooth: 'Glat hud', redness: 'Rødme', undereye: 'Under øjne', teeth: 'Tænder', lips: 'Læber', blush: 'Rouge', eyes: 'Øjenfarve', hair: 'Hårfarve' },
+  rtool: { spot: 'Pletter', smooth: 'Glat hud', redness: 'Rødme', undereye: 'Under øjne', teeth: 'Tænder', lips: 'Læber', blush: 'Rouge', eyes: 'Øjenfarve', hair: 'Hårfarve', reshape: 'Form' },
   rtoolHint: {
     smooth: 'Udglatter ujævnheder og bevarer porerne. Mal med én finger for at tilføje, viskelæder fjerner.',
     redness: 'Dæmper rødme i huden. Mal eller visk for at styre hvor.',
@@ -50,6 +50,7 @@ const da = {
     blush: 'Mal let på kinderne for en varm glød.',
     eyes: 'Mal på iris. Pupil og lysrefleks bevares.',
     hair: 'Mal på håret og vælg en farve. Brug viskelæderet ved kanterne.',
+    reshape: 'Træk blidt med én finger. Ændringen er afdæmpet og holder sig inden for cirklen. To fingre flytter billedet.',
   },
   look: 'Look',
   color: 'Farve',
@@ -134,7 +135,7 @@ const en: typeof da = {
   strength: 'Strength',
   autoSource: 'Auto source',
   removeSpot: 'Remove spot',
-  rtool: { spot: 'Spots', smooth: 'Smooth skin', redness: 'Redness', undereye: 'Under eyes', teeth: 'Teeth', lips: 'Lips', blush: 'Blush', eyes: 'Eye colour', hair: 'Hair colour' },
+  rtool: { spot: 'Spots', smooth: 'Smooth skin', redness: 'Redness', undereye: 'Under eyes', teeth: 'Teeth', lips: 'Lips', blush: 'Blush', eyes: 'Eye colour', hair: 'Hair colour', reshape: 'Reshape' },
   rtoolHint: {
     smooth: 'Evens out blotches and keeps pores. Paint with one finger to add, the eraser removes.',
     redness: 'Calms redness in skin. Paint or erase to control where.',
@@ -144,6 +145,7 @@ const en: typeof da = {
     blush: 'Paint lightly on the cheeks for a warm glow.',
     eyes: 'Paint the iris. Pupil and catchlight are kept.',
     hair: 'Paint the hair and pick a colour. Use the eraser at the edges.',
+    reshape: 'Drag gently with one finger. The change is subtle and stays inside the circle. Two fingers move the photo.',
   },
   look: 'Look',
   color: 'Colour',
