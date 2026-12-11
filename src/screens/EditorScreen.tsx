@@ -1,0 +1,445 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { Canvas, Circle, DashPathEffect, Group, Image as SkImageView, Line, Skia, type SkImage } from '@shopify/react-native-skia';
+import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
+import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
+import { t } from '../i18n';
+import { colors, font, touch } from '../ui/theme';
+import { Icon, type IconName } from '../ui/Icon';
+import { Slider } from '../ui/Slider';
+import { PREVIEW_MAX_SIDE } from '../config/app';
+import type { AdjustOp, AdjustParams, Aspect, GeometryOp, HealOp, Op, ProjectDoc } from '../project/types';
+import { newId, ZERO_ADJUST } from '../project/types';
+import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
+import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
+import { readWindow, renderFinal, renderHealed } from '../render/render';
+import { findHealSource, offsetFor } from '../render/healSource';
+import { loadOriginal, persist, writeThumb } from '../storage/drafts';
+import { ExportSheet } from './ExportSheet';
+
+type Tool = 'light' | 'retouch' | 'crop' | 'changes';
+const TOOLS: { id: Tool; icon: IconName }[] = [
+  { id: 'light', icon: 'light' },
+  { id: 'retouch', icon: 'retouch' },
+  { id: 'crop', icon: 'crop' },
+  { id: 'changes', icon: 'changes' },
+];
+
+const tick = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClose: () => void }) {
+  const insets = useSafeAreaInsets();
+  const [original, setOriginal] = useState<SkImage | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [hist, setHist] = useState<History>(() => initHistory(initial.ops));
+  const [tool, setTool] = useState<Tool | null>('retouch');
+  const [before, setBefore] = useState(false);
+  const [beforeLocked, setBeforeLocked] = useState(false);
+  const [wholeOriginal, setWholeOriginal] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [brush, setBrush] = useState(28); // screen px radius
+  const [exporting, setExporting] = useState(false);
+  const [layout, setLayout] = useState({ w: 1, h: 1 });
+
+  const ops = visible(hist);
+  const doc = useMemo<ProjectDoc>(() => ({ ...initial, ops }), [initial, ops]);
+  const W = initial.source.width, H = initial.source.height;
+  const ps = Math.min(1, PREVIEW_MAX_SIDE / Math.max(W, H));
+  const showBefore = before || beforeLocked;
+
+  // ---------- load ----------
+  useEffect(() => {
+    loadOriginal(initial).then(setOriginal, () => setLoadError(true));
+  }, [initial]);
+
+  // Preview base: original downscaled once to preview size.
+  const base = useMemo(() => (original ? renderHealed(Skia, original, { ...initial, ops: [] }, ps, false) : null), [original, initial, ps]);
+  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal'));
+  const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const display = useMemo(() => {
+    if (!base || !healed) return null;
+    return renderFinal(Skia, showBefore ? base : healed, doc, { scale: ps, edits: !showBefore, geometry: !wholeOriginal });
+  }, [base, healed, doc, ps, showBefore, wholeOriginal]);
+
+  // ---------- persistence (debounced, atomic) ----------
+  const latest = useRef(doc);
+  latest.current = { ...initial, ops: hist.present, updatedAt: Date.now() };
+  const dirty = useRef(false);
+  const flush = useCallback(() => {
+    if (!dirty.current) return;
+    dirty.current = false;
+    const d = latest.current;
+    persist(d).catch(() => (dirty.current = true));
+    if (original) {
+      try {
+        writeThumb(d, original);
+      } catch {
+        // thumbnail is cosmetic; draft is already saved
+      }
+    }
+  }, [original]);
+  useEffect(() => {
+    if (hist.present === initial.ops) return;
+    dirty.current = true;
+    const id = setTimeout(flush, 600);
+    return () => clearTimeout(id);
+  }, [hist.present, flush, initial.ops]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => s !== 'active' && flush());
+    return () => (sub.remove(), flush());
+  }, [flush]);
+
+  const commitOps = (next: Op[]) => setHist((h) => commit(h, next));
+  const previewOps = (next: Op[]) => setHist((h) => preview(h, next));
+
+  // ---------- view transform ----------
+  const pw = display?.width() ?? 1, ph = display?.height() ?? 1;
+  const fit = Math.min(layout.w / pw, layout.h / ph) * 0.96;
+  const zoom = useSharedValue(1), tx = useSharedValue(0), ty = useSharedValue(0);
+  const cw = useSharedValue(1), ch = useSharedValue(1);
+  const fitSV = useSharedValue(1), pwSV = useSharedValue(1), phSV = useSharedValue(1);
+  useEffect(() => {
+    cw.value = layout.w;
+    ch.value = layout.h;
+    fitSV.value = fit;
+    pwSV.value = pw;
+    phSV.value = ph;
+  }, [layout, fit, pw, ph, cw, ch, fitSV, pwSV, phSV]);
+  const transform = useDerivedValue(() => [
+    { translateX: cw.value / 2 + tx.value },
+    { translateY: ch.value / 2 + ty.value },
+    { scale: fitSV.value * zoom.value },
+    { translateX: -pwSV.value / 2 },
+    { translateY: -phSV.value / 2 },
+  ]);
+  const invZoom = useDerivedValue(() => 1 / (fitSV.value * zoom.value));
+
+  // geometry currently shown (identity when showing whole original)
+  const shownGeo = wholeOriginal ? undefined : getGeometry(doc);
+  const m = useMemo(() => geometryMatrix(shownGeo, W, H), [shownGeo, W, H]);
+  const mInv = useMemo(() => invert(m), [m]);
+  const k = () => fit * zoom.value; // screen px per preview px
+  const screenToOrig = (x: number, y: number) => {
+    const px = (x - layout.w / 2 - tx.value) / k() + pw / 2;
+    const py = (y - layout.h / 2 - ty.value) / k() + ph / 2;
+    return apply(mInv, { x: px / ps, y: py / ps });
+  };
+  const origToPreview = (x: number, y: number) => {
+    const p = apply(m, { x, y });
+    return { x: p.x * ps, y: p.y * ps };
+  };
+
+  // ---------- retouch ----------
+  const heals = ops.filter((o): o is HealOp => o.type === 'heal');
+  const sel = heals.find((h) => h.id === selected) ?? null;
+
+  const addHeal = (x: number, y: number) => {
+    if (!healed) return;
+    const o = screenToOrig(x, y);
+    if (o.x < 0 || o.y < 0 || o.x >= W || o.y >= H) return;
+    // hit existing patch → select instead of adding
+    const hit = [...heals].reverse().find((h) => Math.hypot(h.x - o.x, h.y - o.y) < h.r || Math.hypot(h.sx - o.x, h.sy - o.y) < h.r);
+    if (hit) return setSelected(hit.id);
+    const r = brush / (k() * ps);
+    const win = readWindow(healed, o.x * ps, o.y * ps, r * ps * 6);
+    if (!win) return;
+    const src = findHealSource(win, o.x * ps, o.y * ps, r * ps);
+    const op: HealOp = { id: newId('heal'), type: 'heal', enabled: true, x: o.x, y: o.y, r, sx: src.sx / ps, sy: src.sy / ps, offset: src.offset, strength: 1, sourceMode: 'auto' };
+    commitOps([...hist.present, op]);
+    setSelected(op.id);
+    tick();
+  };
+
+  const drag = useRef<{ op: HealOp; dx: number; dy: number } | null>(null);
+  const dragBegin = (x: number, y: number) => {
+    if (!sel) return;
+    const o = screenToOrig(x, y);
+    if (Math.hypot(sel.sx - o.x, sel.sy - o.y) <= Math.max(sel.r, 24 / (k() * ps))) drag.current = { op: sel, dx: sel.sx - o.x, dy: sel.sy - o.y };
+  };
+  const dragMove = (x: number, y: number) => {
+    if (!drag.current) return;
+    const o = screenToOrig(x, y);
+    const op = { ...drag.current.op, sx: o.x + drag.current.dx, sy: o.y + drag.current.dy, sourceMode: 'manual' as const };
+    previewOps(replaceOp(hist.present, op));
+  };
+  const dragEnd = (x: number, y: number) => {
+    if (!drag.current || !base) return (drag.current = null);
+    const o = screenToOrig(x, y);
+    const op = { ...drag.current.op, sx: o.x + drag.current.dx, sy: o.y + drag.current.dy, sourceMode: 'manual' as const };
+    drag.current = null;
+    const span = Math.hypot(op.sx - op.x, op.sy - op.y) + op.r * 2;
+    const win = readWindow(base, ((op.x + op.sx) / 2) * ps, ((op.y + op.sy) / 2) * ps, span * ps);
+    if (win) op.offset = offsetFor(win, op.x * ps, op.y * ps, op.sx * ps, op.sy * ps, op.r * ps);
+    commitOps(replaceOp(hist.present, op));
+    tick();
+  };
+
+  // ---------- gestures ----------
+  const pinch = usePinchGesture({
+    onUpdate: (e) => {
+      'worklet';
+      const nz = Math.min(12, Math.max(1, zoom.value * e.scaleChange));
+      const f = nz / zoom.value;
+      // keep focal point fixed
+      tx.value = (e.focalX - cw.value / 2) * (1 - f) + tx.value * f;
+      ty.value = (e.focalY - ch.value / 2) * (1 - f) + ty.value * f;
+      zoom.value = nz;
+    },
+  });
+  const nav = usePanGesture({
+    minPointers: tool === 'retouch' ? 2 : 1,
+    onUpdate: (e) => {
+      'worklet';
+      tx.value += e.changeX;
+      ty.value += e.changeY;
+    },
+  });
+  const tap = useTapGesture({
+    runOnJS: true,
+    enabled: tool === 'retouch' && !showBefore,
+    onActivate: (e) => addHeal(e.x, e.y),
+  });
+  const marker = usePanGesture({
+    runOnJS: true,
+    maxPointers: 1,
+    enabled: tool === 'retouch' && !!sel && !showBefore,
+    onBegin: (e) => dragBegin(e.x, e.y),
+    onUpdate: (e) => dragMove(e.x, e.y),
+    onDeactivate: (e) => dragEnd(e.x, e.y),
+    onFinalize: () => {
+      if (drag.current) (drag.current = null), setHist(cancelDraft);
+    },
+  });
+  const gestures = useSimultaneousGestures(pinch, nav, tap, marker);
+
+  // ---------- light ----------
+  const adjust = ops.find((o): o is AdjustOp => o.type === 'adjust');
+  const params = adjust?.params ?? ZERO_ADJUST;
+  const withParams = (p: AdjustParams): Op[] => replaceOp(hist.present, { id: adjust?.id ?? 'adjust', type: 'adjust', enabled: true, params: p });
+
+  // ---------- crop ----------
+  const geo = getGeometry(doc) ?? defaultGeometry('geometry', W, H);
+  const withGeo = (g: Partial<GeometryOp>): Op[] => replaceOp(hist.present, fitGeometry({ ...geo, ...g, enabled: true }, W, H));
+
+  // ---------- render ----------
+  if (loadError)
+    return (
+      <View style={[s.root, s.center]}>
+        <Text style={s.msg}>{t.importFailed}</Text>
+        <Btn icon="back" label={t.back} onPress={onClose} />
+      </View>
+    );
+
+  const markers = tool === 'retouch' && !showBefore && !wholeOriginal;
+  return (
+    <View style={[s.root, { paddingTop: insets.top }]}>
+      <View style={s.top}>
+        <Btn icon="back" label={t.back} onPress={() => (flush(), onClose())} />
+        <View style={{ flex: 1 }} />
+        <Btn icon="undo" label={t.undo} disabled={!hist.past.length} onPress={() => (setHist(undo), tick())} />
+        <Btn icon="redo" label={t.redo} disabled={!hist.future.length} onPress={() => (setHist(redo), tick())} />
+        <Pressable style={s.save} onPress={() => (flush(), setExporting(true))} accessibilityRole="button" accessibilityLabel={t.save} disabled={!original}>
+          <Text style={s.saveText}>{t.save}</Text>
+        </Pressable>
+      </View>
+
+      <View style={{ flex: 1 }} onLayout={(e) => setLayout({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
+        {!display ? (
+          <View style={s.center}>
+            <ActivityIndicator color={colors.textDim} />
+          </View>
+        ) : (
+          <GestureDetector gesture={gestures}>
+            <Canvas style={{ flex: 1 }} accessible accessibilityLabel={showBefore ? `${t.compare}: før` : t.appName}>
+              <Group transform={transform}>
+                <SkImageView image={display} x={0} y={0} width={pw} height={ph} />
+                {markers &&
+                  heals.map((h) => {
+                    const p = origToPreview(h.x, h.y), q = origToPreview(h.sx, h.sy);
+                    const r = h.r * ps;
+                    const on = h.id === selected;
+                    return (
+                      <Group key={h.id} opacity={h.enabled ? 1 : 0.4}>
+                        {on && <Line p1={p} p2={q} color={colors.accent} strokeWidth={invZoom} />}
+                        {on && (
+                          <Circle cx={q.x} cy={q.y} r={r} color={colors.text} style="stroke" strokeWidth={invZoom}>
+                            <DashPathEffect intervals={[4, 3]} />
+                          </Circle>
+                        )}
+                        <Circle cx={p.x} cy={p.y} r={r} color={on ? colors.accent : colors.text} style="stroke" strokeWidth={invZoom} />
+                      </Group>
+                    );
+                  })}
+              </Group>
+            </Canvas>
+          </GestureDetector>
+        )}
+        <Pressable
+          style={[s.compare, showBefore && { backgroundColor: colors.accent }]}
+          onPressIn={() => setBefore(true)}
+          onPressOut={() => setBefore(false)}
+          onLongPress={() => {}}
+          delayLongPress={10000}
+          onPress={() => {
+            const now = Date.now();
+            if (now - lastTap.current < 350) setBeforeLocked((v) => !v);
+            lastTap.current = now;
+          }}
+          accessibilityRole="switch"
+          accessibilityLabel={t.compare}
+          accessibilityHint={t.compareHint}
+          accessibilityState={{ checked: beforeLocked }}
+          onAccessibilityTap={() => setBeforeLocked((v) => !v)}
+        >
+          <Icon name="compare" color={showBefore ? colors.accentInk : colors.text} />
+        </Pressable>
+      </View>
+
+      {tool && (
+        <View style={s.panel}>
+          {tool === 'light' && (
+            <ScrollView style={{ maxHeight: 220 }}>
+              {(Object.keys(t.light) as (keyof AdjustParams)[]).map((key) => (
+                <Slider
+                  key={key}
+                  label={t.light[key]}
+                  value={params[key]}
+                  onChange={(v) => previewOps(withParams({ ...params, [key]: v }))}
+                  onCommit={(v) => commitOps(withParams({ ...params, [key]: v }))}
+                />
+              ))}
+            </ScrollView>
+          )}
+          {tool === 'retouch' && (
+            <View>
+              <Text style={s.hint}>{t.spotHint}</Text>
+              {sel ? (
+                <>
+                  <Slider
+                    label={t.strength}
+                    value={sel.strength}
+                    min={0}
+                    max={1}
+                    zero={1}
+                    format={(v) => `${Math.round(v * 100)} %`}
+                    onChange={(v) => previewOps(replaceOp(hist.present, { ...sel, strength: v }))}
+                    onCommit={(v) => commitOps(replaceOp(hist.present, { ...sel, strength: v }))}
+                  />
+                  <View style={s.rowBtns}>
+                    <Chip label={sel.enabled ? t.on : t.off} icon={sel.enabled ? 'eye' : 'eyeOff'} onPress={() => commitOps(replaceOp(hist.present, { ...sel, enabled: !sel.enabled }))} />
+                    <Chip label={t.removeSpot} icon="trash" onPress={() => (commitOps(removeOp(hist.present, sel.id)), setSelected(null))} />
+                    <Chip label={t.close} icon="check" onPress={() => setSelected(null)} />
+                  </View>
+                </>
+              ) : (
+                <Slider label={t.brushSize} value={brush} min={10} max={80} zero={28} format={(v) => `${Math.round(v)}`} onChange={setBrush} onCommit={setBrush} />
+              )}
+            </View>
+          )}
+          {tool === 'crop' && (
+            <View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {(Object.keys(t.aspect) as Aspect[]).map((a) => (
+                  <Chip key={a} label={t.aspect[a]} active={geo.aspect === a && !!getGeometry(doc)} onPress={() => commitOps(withGeo({ aspect: a }))} />
+                ))}
+              </ScrollView>
+              <Slider
+                label={t.straighten}
+                value={geo.straighten}
+                min={-45}
+                max={45}
+                format={(v) => `${v.toFixed(1)}°`}
+                onChange={(v) => previewOps(withGeo({ straighten: v }))}
+                onCommit={(v) => commitOps(withGeo({ straighten: v }))}
+              />
+              <View style={s.rowBtns}>
+                <Chip label={t.rotate} icon="rotate" onPress={() => commitOps(withGeo({ quarterTurns: (((geo.quarterTurns + 1) % 4) as GeometryOp['quarterTurns']) }))} />
+                <Chip label={t.showOriginal} icon={wholeOriginal ? 'eye' : 'eyeOff'} active={wholeOriginal} onPress={() => setWholeOriginal((v) => !v)} />
+              </View>
+            </View>
+          )}
+          {tool === 'changes' && <ChangesList ops={hist.present} onChange={commitOps} />}
+        </View>
+      )}
+
+      <View style={[s.tools, { paddingBottom: insets.bottom + 4 }]}>
+        {TOOLS.map((tl) => (
+          <Pressable
+            key={tl.id}
+            style={s.tool}
+            onPress={() => setTool((cur) => (cur === tl.id ? null : tl.id))}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tool === tl.id }}
+            accessibilityLabel={t.tools[tl.id]}
+          >
+            <Icon name={tl.icon} color={tool === tl.id ? colors.accent : colors.text} />
+            <Text style={[s.toolText, tool === tl.id && { color: colors.accent }]}>{t.tools[tl.id]}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {exporting && original && <ExportSheet doc={latest.current} original={original} onClose={() => setExporting(false)} />}
+    </View>
+  );
+}
+
+const lastTap = { current: 0 };
+
+function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => void }) {
+  if (!ops.length) return <Text style={s.hint}>{t.changesEmpty}</Text>;
+  let n = 0;
+  return (
+    <ScrollView style={{ maxHeight: 220 }}>
+      {ops.map((o) => {
+        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'adjust' ? t.lightChange : t.cropChange;
+        return (
+          <View key={o.id} style={s.changeRow}>
+            <Text style={[s.changeText, !o.enabled && { color: colors.textDim }]}>{label}</Text>
+            <Btn icon={o.enabled ? 'eye' : 'eyeOff'} label={`${label}: ${o.enabled ? t.on : t.off}`} onPress={() => onChange(replaceOp(ops, { ...o, enabled: !o.enabled } as Op))} />
+            <Btn icon="trash" label={`${t.reset} ${label}`} onPress={() => onChange(removeOp(ops, o.id))} />
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function Btn({ icon, label, onPress, disabled }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable style={[s.btn, disabled && { opacity: 0.35 }]} onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} hitSlop={4}>
+      <Icon name={icon} />
+    </Pressable>
+  );
+}
+
+function Chip({ label, icon, onPress, active }: { label: string; icon?: IconName; onPress: () => void; active?: boolean }) {
+  return (
+    <Pressable style={[s.chip, active && { borderColor: colors.accent }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active }}>
+      {icon && <Icon name={icon} size={18} color={active ? colors.accent : colors.text} />}
+      <Text style={[s.chipText, active && { color: colors.accent }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const s = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
+  msg: { color: colors.text, fontSize: font.body, textAlign: 'center', paddingHorizontal: 32 },
+  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: touch + 8 },
+  btn: { width: touch, height: touch, alignItems: 'center', justifyContent: 'center' },
+  save: { minHeight: 40, paddingHorizontal: 18, borderRadius: 20, backgroundColor: colors.accent, justifyContent: 'center', marginLeft: 8 },
+  saveText: { color: colors.accentInk, fontSize: font.body, fontWeight: '600' },
+  compare: { position: 'absolute', right: 12, bottom: 12, width: touch, height: touch, borderRadius: touch / 2, backgroundColor: colors.surfaceHi, alignItems: 'center', justifyContent: 'center' },
+  panel: { backgroundColor: colors.surface, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
+  hint: { color: colors.textDim, fontSize: font.small, marginBottom: 6 },
+  rowBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginVertical: 6 },
+  chip: { minHeight: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: colors.line, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chipText: { color: colors.text, fontSize: font.small },
+  tools: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+  tool: { flex: 1, minHeight: 56, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  toolText: { color: colors.text, fontSize: 12 },
+  changeRow: { flexDirection: 'row', alignItems: 'center' },
+  changeText: { color: colors.text, fontSize: font.body, flex: 1 },
+});

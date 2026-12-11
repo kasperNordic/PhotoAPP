@@ -1,13 +1,14 @@
 {
   "expo": {
-    "name": "portraet-studio",
+    "name": "Portræt Studio",
     "slug": "portraet-studio",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "com.portraetstudio.app"
     },
     "android": {
       "adaptiveIcon": {
@@ -16,10 +17,38 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.portraetstudio.app"
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-sharing",
+      "expo-localization",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Portræt Studio åbner de fotos, du vælger, så du kan redigere dem.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Portræt Studio gemmer dine redigerede kopier i Fotos.",
+          "savePhotosPermission": "Portræt Studio gemmer dine redigerede kopier i Fotos.",
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": [
+            "photo"
+          ]
+        }
+      ]
+    ],
+    "backgroundColor": "#141618",
+    "splash": {
+      "backgroundColor": "#141618"
     }
   }
 }
