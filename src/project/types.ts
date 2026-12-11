@@ -7,6 +7,7 @@
  *
  * Render order (identical for preview and export):
  *   1. heal ops, in array order, each sampling the result of the previous ones (orig-px space)
+ *   1b. retouch ops, in array order, each masked by its own strokes (orig-px space)
  *   2. adjust op (per-pixel colour), still orig-px space
  *   3. geometry op (quarter turns, straighten, crop) maps orig-px -> output px
  */
@@ -70,7 +71,44 @@ export interface GeometryOp {
   crop: Rect;
 }
 
-export type Op = HealOp | AdjustOp | GeometryOp;
+export type RetouchEffect = 'smooth' | 'redness' | 'undereye' | 'teeth';
+
+/** One brush stroke of a mask. Points are a flat [x0,y0,x1,y1,…] list in orig-px. */
+export interface Stroke {
+  mode: 'paint' | 'erase';
+  /** brush radius, orig-px */
+  r: number;
+  pts: number[];
+}
+
+/**
+ * Masked local retouch. Mask = (auto skin mask if `auto`, else empty), then strokes in order
+ * (paint adds, erase removes, both feathered). Stored as vectors so undo, reopen and
+ * full-resolution export re-render it exactly; no raster masks on disk.
+ */
+export interface RetouchOp {
+  id: OpId;
+  type: 'retouch';
+  effect: RetouchEffect;
+  enabled: boolean;
+  /** 0..1 */
+  strength: number;
+  /** start from automatic skin-tone mask (smooth/redness), limited to the skin region connected to `seed` */
+  auto: boolean;
+  /** the face the user tapped (orig-px); picks one face when there are several. No seed = no auto mask. */
+  seed?: { x: number; y: number };
+  strokes: Stroke[];
+}
+
+/** Low start strengths: natural first result, user turns it up. */
+export const RETOUCH_DEFAULT: Record<RetouchEffect, { strength: number; auto: boolean }> = {
+  smooth: { strength: 0.35, auto: true },
+  redness: { strength: 0.3, auto: true },
+  undereye: { strength: 0.35, auto: false },
+  teeth: { strength: 0.3, auto: false },
+};
+
+export type Op = HealOp | RetouchOp | AdjustOp | GeometryOp;
 
 export interface ProjectDoc {
   format: 1;

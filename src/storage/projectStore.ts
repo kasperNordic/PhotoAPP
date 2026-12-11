@@ -19,7 +19,7 @@ export function validateDoc(x: unknown): x is ProjectDoc {
     d.source.width > 0 &&
     d.source.height > 0 &&
     Array.isArray(d.ops) &&
-    d.ops.every((o) => o && typeof o.id === 'string' && ['heal', 'adjust', 'geometry'].includes(o.type))
+    d.ops.every((o) => o && typeof o.id === 'string' && ['heal', 'retouch', 'adjust', 'geometry'].includes(o.type))
   );
 }
 

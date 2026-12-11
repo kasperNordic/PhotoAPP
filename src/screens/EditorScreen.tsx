@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { Canvas, Circle, DashPathEffect, Group, Image as SkImageView, Line, Skia, type SkImage } from '@shopify/react-native-skia';
+import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkImageView, Line, Skia, type SkImage } from '@shopify/react-native-skia';
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { t } from '../i18n';
@@ -10,11 +10,11 @@ import { colors, font, touch } from '../ui/theme';
 import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
-import type { AdjustOp, AdjustParams, Aspect, GeometryOp, HealOp, Op, ProjectDoc } from '../project/types';
-import { newId, ZERO_ADJUST } from '../project/types';
+import type { AdjustOp, AdjustParams, Aspect, GeometryOp, HealOp, Op, ProjectDoc, RetouchEffect, RetouchOp, Stroke } from '../project/types';
+import { newId, RETOUCH_DEFAULT, ZERO_ADJUST } from '../project/types';
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
-import { readWindow, renderFinal, renderHealed } from '../render/render';
+import { maskPreview, readWindow, renderFinal, renderHealed, skinRegion, toSk } from '../render/render';
 import { findHealSource, offsetFor } from '../render/healSource';
 import { loadOriginal, persist, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
@@ -26,6 +26,9 @@ const TOOLS: { id: Tool; icon: IconName }[] = [
   { id: 'crop', icon: 'crop' },
   { id: 'changes', icon: 'changes' },
 ];
+
+type RTool = 'spot' | RetouchEffect;
+const RTOOLS: RTool[] = ['spot', 'smooth', 'redness', 'undereye', 'teeth'];
 
 const tick = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
@@ -40,6 +43,10 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const [wholeOriginal, setWholeOriginal] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [brush, setBrush] = useState(28); // screen px radius
+  const [rtool, setRtool] = useState<RTool>('spot');
+  const [brushMode, setBrushMode] = useState<Stroke['mode']>('paint');
+  const [showMask, setShowMask] = useState(false);
+  const [finger, setFinger] = useState<{ x: number; y: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [layout, setLayout] = useState({ w: 1, h: 1 });
 
@@ -56,7 +63,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
   // Preview base: original downscaled once to preview size.
   const base = useMemo(() => (original ? renderHealed(Skia, original, { ...initial, ops: [] }, ps, false) : null), [original, initial, ps]);
-  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal'));
+  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch'));
   const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const display = useMemo(() => {
     if (!base || !healed) return null;
@@ -176,6 +183,64 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     tick();
   };
 
+  // ---------- masked retouch (smooth / redness / under-eye / teeth) ----------
+  const effectMode = tool === 'retouch' && rtool !== 'spot';
+  const rop = rtool === 'spot' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
+  const newRetouch = (effect: RetouchEffect): RetouchOp => ({ id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect] });
+  const pickRtool = (r: RTool) => {
+    setRtool(r);
+    setSelected(null);
+  };
+  // auto effects: a tap on a face picks it (one undo step); with several faces, tap the one you want
+  const [noSkin, setNoSkin] = useState(false);
+  const pickFace = (x: number, y: number) => {
+    if (!healed) return;
+    const o = screenToOrig(x, y);
+    if (o.x < 0 || o.y < 0 || o.x >= W || o.y >= H) return;
+    const next = withRop({ auto: true, seed: { x: o.x, y: o.y } });
+    const probe = next.find((q): q is RetouchOp => q.type === 'retouch' && q.effect === rtool)!;
+    const found = hasSkinAt(probe);
+    setNoSkin(!found);
+    if (found) (commitOps(next), tick());
+  };
+  const hasSkinAt = (op: RetouchOp) => !!healed && !!op.seed && skinRegion(Skia, healed, op.seed.x * ps, op.seed.y * ps) !== null;
+  const withRop = (patch: Partial<RetouchOp>): Op[] => {
+    const cur = rop ?? newRetouch(rtool as RetouchEffect);
+    return replaceOp(hist.present, { ...cur, ...patch });
+  };
+  const stroke = useRef<{ st: Stroke; last: number } | null>(null);
+  const paintBegin = (x: number, y: number) => {
+    const o = screenToOrig(x, y);
+    stroke.current = { st: { mode: brushMode, r: brush / (k() * ps), pts: [o.x, o.y] }, last: 0 };
+    setFinger({ x, y });
+  };
+  const paintMove = (x: number, y: number) => {
+    const cur = stroke.current;
+    if (!cur) return;
+    setFinger({ x, y });
+    const o = screenToOrig(x, y);
+    const n = cur.st.pts.length;
+    if (Math.hypot(o.x - cur.st.pts[n - 2], o.y - cur.st.pts[n - 1]) < cur.st.r * 0.2) return;
+    cur.st.pts.push(o.x, o.y);
+    const now = Date.now();
+    if (now - cur.last < 70) return; // throttle full re-render while painting
+    cur.last = now;
+    previewOps(withRop({ strokes: [...(rop?.strokes ?? []), { ...cur.st, pts: [...cur.st.pts] }] }));
+  };
+  const paintEnd = () => {
+    const cur = stroke.current;
+    stroke.current = null;
+    setFinger(null);
+    if (!cur) return;
+    commitOps(withRop({ strokes: [...(rop?.strokes ?? []), cur.st] }));
+    tick();
+  };
+  const maskImg = useMemo(
+    () => (showMask && effectMode && rop && healed ? maskPreview(Skia, rop, healed, ps, W, H) : null),
+    [showMask, effectMode, rop, healed, ps, W, H],
+  );
+  const maskMatrix = useMemo(() => toSk(Skia, [m[0], m[1], m[2], m[3], m[4] * ps, m[5] * ps]), [m, ps]);
+
   // ---------- gestures ----------
   const pinch = usePinchGesture({
     onUpdate: (e) => {
@@ -198,21 +263,33 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   });
   const tap = useTapGesture({
     runOnJS: true,
-    enabled: tool === 'retouch' && !showBefore,
-    onActivate: (e) => addHeal(e.x, e.y),
+    enabled: tool === 'retouch' && (rtool === 'spot' || RETOUCH_DEFAULT[rtool].auto) && !showBefore,
+    onActivate: (e) => (rtool === 'spot' ? addHeal(e.x, e.y) : pickFace(e.x, e.y)),
   });
   const marker = usePanGesture({
     runOnJS: true,
     maxPointers: 1,
-    enabled: tool === 'retouch' && !!sel && !showBefore,
-    onBegin: (e) => dragBegin(e.x, e.y),
-    onUpdate: (e) => dragMove(e.x, e.y),
-    onDeactivate: (e) => dragEnd(e.x, e.y),
+    enabled: tool === 'retouch' && rtool === 'spot' && !!sel && !showBefore,
+    onBegin: (e) => (dragBegin(e.x, e.y), drag.current && setFinger({ x: e.x, y: e.y })),
+    onUpdate: (e) => (dragMove(e.x, e.y), drag.current && setFinger({ x: e.x, y: e.y })),
+    onDeactivate: (e) => (dragEnd(e.x, e.y), setFinger(null)),
     onFinalize: () => {
+      setFinger(null);
       if (drag.current) (drag.current = null), setHist(cancelDraft);
     },
   });
-  const gestures = useSimultaneousGestures(pinch, nav, tap, marker);
+  const paint = usePanGesture({
+    runOnJS: true,
+    maxPointers: 1,
+    enabled: effectMode && !showBefore,
+    onActivate: (e) => paintBegin(e.x, e.y),
+    onUpdate: (e) => paintMove(e.x, e.y),
+    onDeactivate: () => paintEnd(),
+    onFinalize: () => {
+      if (stroke.current) (stroke.current = null), setFinger(null), setHist(cancelDraft);
+    },
+  });
+  const gestures = useSimultaneousGestures(pinch, nav, tap, marker, paint);
 
   // ---------- light ----------
   const adjust = ops.find((o): o is AdjustOp => o.type === 'adjust');
@@ -232,7 +309,14 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
       </View>
     );
 
-  const markers = tool === 'retouch' && !showBefore && !wholeOriginal;
+  const markers = tool === 'retouch' && rtool === 'spot' && !showBefore && !wholeOriginal;
+  // offset loupe: 2× of what is under the finger, shown above it (below when near the top)
+  const LOUPE = 64;
+  const loupe = finger && display ? (() => {
+    const c = { x: Math.min(Math.max(finger.x, LOUPE + 8), layout.w - LOUPE - 8), y: finger.y > LOUPE * 2 + 40 ? finger.y - LOUPE - 56 : finger.y + LOUPE + 56 };
+    const pp = { x: (finger.x - layout.w / 2 - tx.value) / k() + pw / 2, y: (finger.y - layout.h / 2 - ty.value) / k() + ph / 2 };
+    return { c, pp, K: Math.min(k() * 2, 8) };
+  })() : null;
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <View style={s.top}>
@@ -255,6 +339,13 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             <Canvas style={{ flex: 1 }} accessible accessibilityLabel={showBefore ? `${t.compare}: før` : t.appName}>
               <Group transform={transform}>
                 <SkImageView image={display} x={0} y={0} width={pw} height={ph} />
+                {maskImg && (
+                  <Group matrix={maskMatrix} opacity={0.45}>
+                    <SkImageView image={maskImg} x={0} y={0} width={maskImg.width()} height={maskImg.height()}>
+                      <BlendColor color={colors.accent} mode="srcIn" />
+                    </SkImageView>
+                  </Group>
+                )}
                 {markers &&
                   heals.map((h) => {
                     const p = origToPreview(h.x, h.y), q = origToPreview(h.sx, h.sy);
@@ -273,6 +364,18 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                     );
                   })}
               </Group>
+              {loupe && (
+                <Group>
+                  <Group clip={Skia.RRectXY(Skia.XYWHRect(loupe.c.x - LOUPE, loupe.c.y - LOUPE, LOUPE * 2, LOUPE * 2), LOUPE, LOUPE)}>
+                    <Fill color={colors.bg} />
+                    <Group transform={[{ translateX: loupe.c.x }, { translateY: loupe.c.y }, { scale: loupe.K }, { translateX: -loupe.pp.x }, { translateY: -loupe.pp.y }]}>
+                      <SkImageView image={display} x={0} y={0} width={pw} height={ph} />
+                    </Group>
+                    <Circle cx={loupe.c.x} cy={loupe.c.y} r={effectMode ? brush * (loupe.K / k()) : 3} color={colors.text} style="stroke" strokeWidth={1.5} />
+                  </Group>
+                  <Circle cx={loupe.c.x} cy={loupe.c.y} r={LOUPE} color={colors.text} style="stroke" strokeWidth={2} />
+                </Group>
+              )}
             </Canvas>
           </GestureDetector>
         )}
@@ -314,6 +417,37 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           )}
           {tool === 'retouch' && (
             <View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+                {RTOOLS.map((r) => (
+                  <Chip key={r} label={t.rtool[r]} active={rtool === r} onPress={() => pickRtool(r)} />
+                ))}
+              </ScrollView>
+              {rtool !== 'spot' ? (
+                <>
+                  <Text style={s.hint}>{noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}</Text>
+                  {rop && (
+                    <Slider
+                      label={t.strength}
+                      value={rop.strength}
+                      min={0}
+                      max={1}
+                      zero={RETOUCH_DEFAULT[rtool].strength}
+                      format={(v) => `${Math.round(v * 100)} %`}
+                      onChange={(v) => previewOps(withRop({ strength: v }))}
+                      onCommit={(v) => commitOps(withRop({ strength: v }))}
+                    />
+                  )}
+                  <Slider label={t.brushSize} value={brush} min={10} max={80} zero={28} format={(v) => `${Math.round(v)}`} onChange={setBrush} onCommit={setBrush} />
+                  <View style={s.rowBtns}>
+                    <Chip label={t.brush} active={brushMode === 'paint'} onPress={() => setBrushMode('paint')} />
+                    <Chip label={t.eraser} active={brushMode === 'erase'} onPress={() => setBrushMode('erase')} />
+                    {RETOUCH_DEFAULT[rtool].auto && rop?.seed && <Chip label={t.autoSkin} icon={rop.auto ? 'check' : undefined} active={rop.auto} onPress={() => commitOps(withRop({ auto: !rop.auto }))} />}
+                    <Chip label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
+                    {rop && <Chip label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, rop.id))} />}
+                  </View>
+                </>
+              ) : (
+              <>
               <Text style={s.hint}>{t.spotHint}</Text>
               {sel ? (
                 <>
@@ -335,6 +469,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                 </>
               ) : (
                 <Slider label={t.brushSize} value={brush} min={10} max={80} zero={28} format={(v) => `${Math.round(v)}`} onChange={setBrush} onCommit={setBrush} />
+              )}
+              </>
               )}
             </View>
           )}
@@ -393,7 +529,7 @@ function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => vo
   return (
     <ScrollView style={{ maxHeight: 220 }}>
       {ops.map((o) => {
-        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'adjust' ? t.lightChange : t.cropChange;
+        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'adjust' ? t.lightChange : t.cropChange;
         return (
           <View key={o.id} style={s.changeRow}>
             <Text style={[s.changeText, !o.enabled && { color: colors.textDim }]}>{label}</Text>
