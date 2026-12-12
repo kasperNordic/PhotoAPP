@@ -1,6 +1,6 @@
 import type { Skia as SkiaValue, SkImage, SkRuntimeEffect, SkSurface } from '@shopify/react-native-skia';
 type SkiaApi = typeof SkiaValue;
-import { MAX_PUSH, type AdjustOp, type BackgroundOp, type HealOp, type ProjectDoc, type RetouchOp, type Stroke } from '../project/types';
+import { MAX_PUSH, type AdjustOp, type BackgroundOp, type HealOp, type ProjectDoc, type RemoveOp, type RetouchOp, type Stroke } from '../project/types';
 import { getMask } from './maskStore';
 import { geometryMatrix, getGeometry, outputSize, type Mat } from '../project/geometry';
 import { ADJUST_SKSL, BGCOMP_SKSL, BGONLY_SKSL, HEAL_SKSL, RETOUCH_SKSL, SEG_SKSL, SKIN_SKSL, WARP_SKSL } from './shaders';
@@ -50,7 +50,7 @@ function effects(Skia: SkiaApi): Effects {
   return e;
 }
 
-function surface(Skia: SkiaApi, w: number, h: number): SkSurface {
+export function surface(Skia: SkiaApi, w: number, h: number): SkSurface {
   const s = Skia.Surface.MakeOffscreen(w, h);
   if (!s) throw new Error(`offscreen surface ${w}x${h} failed`);
   return s;
@@ -88,6 +88,7 @@ export function renderHealed(Skia: SkiaApi, original: SkImage, doc: ProjectDoc, 
   if (edits) {
     const { heal, retouch } = effects(Skia);
     const sx = W / doc.source.width, sy = H / doc.source.height;
+    drawRemovals(Skia, canvas, doc, doc.ops.length, sx);
     for (const op of doc.ops) {
       if (op.type !== 'heal' || !op.enabled || op.strength <= 0) continue;
       surf.flush();
@@ -265,7 +266,20 @@ export function readWindow(img: SkImage, cx: number, cy: number, half: number): 
 
 export type { HealOp };
 
-function drawStrokes(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanvas']>, strokes: Stroke[], scale: number) {
+/** Accepted object removals (ops before index `upto`), drawn as their stored layers. Missing layer = skipped. */
+export function drawRemovals(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanvas']>, doc: ProjectDoc, upto: number, scale: number) {
+  for (const op of doc.ops.slice(0, upto)) {
+    if (op.type !== 'remove' || !op.enabled) continue;
+    const layer = getMask(doc.id, op.layerFile);
+    if (!layer) continue;
+    const [x, y, w, h] = op.box;
+    canvas.drawImageRectOptions(layer, Skia.XYWHRect(0, 0, layer.width(), layer.height()), Skia.XYWHRect(x * scale, y * scale, w * scale, h * scale), LINEAR, MIP_NONE, Skia.Paint());
+  }
+}
+export type { RemoveOp };
+
+/** hard = full-width, unfeathered (object-removal holes); default = soft retouch mask. */
+export function drawStrokes(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanvas']>, strokes: Stroke[], scale: number, hard = false) {
   for (const st of strokes) {
     if (st.pts.length < 2) continue;
     const r = st.r * scale;
@@ -275,8 +289,8 @@ function drawStrokes(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanvas']>, 
     p.setStyle(STROKE as never);
     p.setStrokeCap(ROUND as never);
     p.setStrokeJoin(ROUND as never);
-    p.setStrokeWidth(r * 2 * 0.75);
-    p.setMaskFilter(Skia.MaskFilter.MakeBlur(BLUR_NORMAL as never, Math.max(0.3, r * 0.25), false));
+    p.setStrokeWidth(r * 2 * (hard ? 1 : 0.75));
+    if (!hard) p.setMaskFilter(Skia.MaskFilter.MakeBlur(BLUR_NORMAL as never, Math.max(0.3, r * 0.25), false));
     if (st.mode === 'erase') p.setBlendMode(DST_OUT as never);
     const path = Skia.PathBuilder.Make();
     path.moveTo(st.pts[0] * scale, st.pts[1] * scale);

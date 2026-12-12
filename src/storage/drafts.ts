@@ -86,11 +86,12 @@ export async function loadOriginal(doc: ProjectDoc) {
   if (!img) throw new ImportError('unreadable');
   // model masks referenced by the draft (missing file = that op renders as off, draft still opens)
   for (const op of doc.ops) {
-    if (op.type !== 'background') continue;
-    const mf = new File(draftDir(doc.id), op.maskFile);
+    const file = op.type === 'background' ? op.maskFile : op.type === 'remove' ? op.layerFile : null;
+    if (!file) continue;
+    const mf = new File(draftDir(doc.id), file);
     if (!mf.exists) continue;
     const m = Skia.Image.MakeImageFromEncoded(await Skia.Data.fromURI(mf.uri));
-    if (m) setMask(doc.id, op.maskFile, m);
+    if (m) setMask(doc.id, file, m);
   }
   return img;
 }

@@ -10,16 +10,18 @@ import { colors, font, touch } from '../ui/theme';
 import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
-import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, Push, RetouchEffect, RetouchOp, Stroke, WarpOp } from '../project/types';
+import type { AdjustOp, AdjustParams, Aspect, BackgroundOp, GeometryOp, HealOp, Op, ProjectDoc, Push, RemoveOp, RetouchEffect, RetouchOp, Stroke, WarpOp } from '../project/types';
 import { LOOK_EFFECTS, LOOK_PALETTE, newId, RETOUCH_DEFAULT, ZERO_ADJUST, type LookEffect } from '../project/types';
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
-import { maskPreview, readWindow, renderFinal, renderHealed, skinRegion, subjectMask, toSk } from '../render/render';
+import { drawStrokes, maskPreview, readWindow, renderFinal, renderHealed, skinRegion, subjectMask, toSk } from '../render/render';
 import { segmentPerson } from '../ml/segment';
 import { findHealSource, offsetFor } from '../render/healSource';
 import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
 import { quickFinish } from '../editor/quickFinish';
+import { computeRemoval, newRemoveOp } from '../editor/removeObject';
+import { setMask } from '../render/maskStore';
 
 type Tool = 'light' | 'retouch' | 'look' | 'background' | 'crop' | 'changes';
 const TOOLS: { id: Tool; icon: IconName }[] = [
@@ -31,9 +33,9 @@ const TOOLS: { id: Tool; icon: IconName }[] = [
   { id: 'changes', icon: 'changes' },
 ];
 
-type RTool = 'spot' | 'reshape' | RetouchEffect;
+type RTool = 'spot' | 'remove' | 'reshape' | RetouchEffect;
 const LOOK_TOOLS: RTool[] = [...LOOK_EFFECTS, 'reshape'];
-const RTOOLS: RTool[] = ['spot', 'smooth', 'redness', 'undereye', 'teeth'];
+const RTOOLS: RTool[] = ['spot', 'remove', 'smooth', 'redness', 'undereye', 'teeth'];
 const isLook = (r: RTool): r is LookEffect => (LOOK_EFFECTS as string[]).includes(r);
 
 const tick = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -70,7 +72,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   // Preview base: original downscaled once to preview size.
   const base = useMemo(() => (original ? renderHealed(Skia, original, { ...initial, ops: [] }, ps, false) : null), [original, initial, ps]);
   const [maskRev, setMaskRev] = useState(0); // bumps when a model mask is (re)loaded
-  const healKey = JSON.stringify(ops.filter((o) => o.type === 'heal' || o.type === 'retouch' || o.type === 'background' || o.type === 'warp')) + maskRev;
+  const healKey = JSON.stringify(ops.filter((o) => o.type === 'remove' || o.type === 'heal' || o.type === 'retouch' || o.type === 'background' || o.type === 'warp')) + maskRev;
   const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const display = useMemo(() => {
     if (!base || !healed) return null;
@@ -194,7 +196,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const bgop = ops.find((o): o is BackgroundOp => o.type === 'background') ?? null;
   const bgPaint = tool === 'background' && !!bgop;
   const effectMode = (tool === 'retouch' && rtool !== 'spot' && !isLook(rtool)) || (tool === 'look' && isLook(rtool)) || bgPaint;
-  const rop = rtool === 'spot' || rtool === 'reshape' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
+  const rop = rtool === 'spot' || rtool === 'reshape' || rtool === 'remove' ? null : (ops.find((o): o is RetouchOp => o.type === 'retouch' && o.effect === rtool) ?? null);
   const newRetouch = (effect: RetouchEffect): RetouchOp => ({
     id: newId('rt'), type: 'retouch', effect, enabled: true, strokes: [], ...RETOUCH_DEFAULT[effect], ...(isLook(effect) ? { color: LOOK_PALETTE[effect][0] } : {}),
   });
@@ -238,6 +240,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     const now = Date.now();
     if (now - cur.last < 70) return; // throttle full re-render while painting
     cur.last = now;
+    if (removing) return setRm((r) => ({ ...r, live: { ...cur.st, pts: [...cur.st.pts] } }));
     previewOps(withStrokes({ ...cur.st, pts: [...cur.st.pts] }));
   };
   const paintEnd = () => {
@@ -245,6 +248,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     stroke.current = null;
     setFinger(null);
     if (!cur) return;
+    if (removing) return setRm((r) => ({ strokes: [...r.strokes, cur.st], live: null, result: null, seed: r.seed }));
     commitOps(withStrokes(cur.st));
     tick();
   };
@@ -280,13 +284,63 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     commitOps(withPush(cur.p));
     tick();
   };
+  // ---------- remove object ----------
+  // painted outline stays local (editable with brush/eraser) until "Remove"; the fill is shown as a
+  // preview and only enters history on "Apply" (one undo step), stored as a layer next to the draft.
+  const removing = tool === 'retouch' && rtool === 'remove';
+  const [rm, setRm] = useState<{ strokes: Stroke[]; live: Stroke | null; result: { op: RemoveOp; layer: SkImage } | null; seed: number }>({ strokes: [], live: null, result: null, seed: 1 });
+  const [rmBusy, setRmBusy] = useState(false);
+  const rmStrokes = rm.live ? [...rm.strokes, rm.live] : rm.strokes;
+  const rmOutline = useMemo(() => {
+    if (!removing || rm.result || !rmStrokes.length || !display) return null;
+    const surf = Skia.Surface.Make(Math.round(W * ps), Math.round(H * ps));
+    if (!surf) return null;
+    drawStrokes(Skia, surf.getCanvas(), rmStrokes, ps, true);
+    surf.flush();
+    return surf.makeImageSnapshot();
+  }, [removing, rm, ps, W, H, !!display]); // eslint-disable-line react-hooks/exhaustive-deps
+  const runRemove = (seed: number) => {
+    if (!original || rmBusy || !rm.strokes.length) return;
+    setRmBusy(true);
+    setTimeout(() => {
+      // yield one frame so the spinner shows; the fill itself runs on the JS thread (~0.3–2 s)
+      try {
+        const id = rm.result?.op.id ?? newId('rm');
+        const r = computeRemoval(Skia, original, latest.current, rm.strokes, seed);
+        if (!alive.current || !r) return;
+        const op = newRemoveOp(id, r, rm.strokes, seed);
+        setMask(initial.id, op.layerFile, r.layer);
+        setRm((cur) => ({ ...cur, seed, result: { op, layer: r.layer } }));
+        previewOps(replaceOp(hist.present, op));
+      } finally {
+        if (alive.current) setRmBusy(false);
+      }
+    }, 30);
+  };
+  const applyRemove = async () => {
+    const res = rm.result;
+    if (!res) return;
+    await saveMask(initial, res.op.layerFile, res.layer);
+    commitOps(replaceOp(hist.present, res.op));
+    setRm({ strokes: [], live: null, result: null, seed: 1 });
+    tick();
+  };
+  const cancelRemove = () => {
+    if (rm.result) setHist(cancelDraft);
+    setRm({ strokes: [], live: null, result: null, seed: 1 });
+  };
+  // leaving the tool with an unapplied fill = cancel (never leaves a half-done preview behind)
+  useEffect(() => {
+    if (!removing && (rm.result || rm.strokes.length)) cancelRemove();
+  }, [removing]); // eslint-disable-line react-hooks/exhaustive-deps
   const maskImg = useMemo(
     () => {
+      if (rmOutline) return rmOutline;
       if (!showMask || !healed) return null;
       if (bgPaint && bgop) return subjectMask(Skia, initial.id, bgop, ps, base ?? healed);
       return effectMode && rop ? maskPreview(Skia, rop, healed, ps, W, H) : null;
     },
-    [showMask, effectMode, bgPaint, bgop, rop, healed, ps, W, H, initial.id, maskRev], // eslint-disable-line react-hooks/exhaustive-deps
+    [rmOutline, showMask, effectMode, bgPaint, bgop, rop, healed, ps, W, H, initial.id, maskRev], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const maskMatrix = useMemo(() => toSk(Skia, [m[0], m[1], m[2], m[3], m[4] * ps, m[5] * ps]), [m, ps]);
 
@@ -360,7 +414,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   });
   const tap = useTapGesture({
     runOnJS: true,
-    enabled: tool === 'retouch' && (rtool === 'spot' || (rtool !== 'reshape' && RETOUCH_DEFAULT[rtool].auto)) && !showBefore,
+    enabled: tool === 'retouch' && (rtool === 'spot' || (rtool !== 'reshape' && rtool !== 'remove' && RETOUCH_DEFAULT[rtool].auto)) && !showBefore,
     onActivate: (e) => (rtool === 'spot' ? addHeal(e.x, e.y) : pickFace(e.x, e.y)),
   });
   const marker = usePanGesture({
@@ -568,10 +622,39 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                 </View>
               ) : (
               <Text style={s.hint} numberOfLines={2}>
-                {rtool === 'spot' ? t.spotHint : rtool === 'reshape' ? t.rtoolHint.reshape : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
+                {rtool === 'spot' ? t.spotHint : rtool === 'reshape' || rtool === 'remove' ? t.rtoolHint[rtool] : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
               </Text>
               )}
-              {rtool === 'reshape' ? (
+              {rtool === 'remove' ? (
+                <>
+                  {rm.result ? (
+                    <View style={s.rowBtns}>
+                      <Chip label={t.apply} icon="check" active onPress={applyRemove} />
+                      <Chip label={t.tryAgain} icon="sparkle" onPress={() => runRemove(rm.seed + 1)} />
+                      <Chip label={t.cancel} icon="close" onPress={cancelRemove} />
+                      {rmBusy && <ActivityIndicator color={colors.accent} />}
+                    </View>
+                  ) : (
+                    <>
+                      <View style={s.rowBtns}>
+                        <Segmented value={brushMode} options={[{ id: 'paint', label: t.brush }, { id: 'erase', label: t.eraser }]} onChange={(v) => setBrushMode(v as Stroke['mode'])} />
+                        <BrushSizes value={brush} onChange={setBrush} />
+                      </View>
+                      <Pressable
+                        style={({ pressed }) => [s.cta, (!rm.strokes.length || rmBusy) && { opacity: 0.4 }, pressed && { opacity: 0.85 }]}
+                        onPress={() => runRemove(rm.seed)}
+                        disabled={!rm.strokes.length || rmBusy}
+                        accessibilityRole="button"
+                        accessibilityLabel={t.removeObject}
+                        accessibilityState={{ disabled: !rm.strokes.length || rmBusy, busy: rmBusy }}
+                      >
+                        {rmBusy ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="remove" color={colors.accentInk} />}
+                        <Text style={s.ctaText}>{rmBusy ? t.removing : t.removeObject}</Text>
+                      </Pressable>
+                    </>
+                  )}
+                </>
+              ) : rtool === 'reshape' ? (
                 <View style={s.rowBtns}>
                   <Text style={s.label}>{t.brushSize}</Text>
                   <BrushSizes value={brush} onChange={setBrush} />
@@ -735,7 +818,7 @@ function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => vo
   return (
     <ScrollView style={{ maxHeight: 220 }}>
       {ops.map((o) => {
-        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'background' ? t.tools.background : o.type === 'warp' ? t.rtool.reshape : o.type === 'adjust' ? t.lightChange : t.cropChange;
+        const label = o.type === 'heal' ? t.spotChange(++n) : o.type === 'retouch' ? t.rtool[o.effect] : o.type === 'background' ? t.tools.background : o.type === 'warp' ? t.rtool.reshape : o.type === 'remove' ? t.rtool.remove : o.type === 'adjust' ? t.lightChange : t.cropChange;
         return (
           <View key={o.id} style={s.changeRow}>
             <Text style={[s.changeText, !o.enabled && { color: colors.textDim }]}>{label}</Text>

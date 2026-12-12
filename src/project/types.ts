@@ -160,7 +160,21 @@ export interface WarpOp {
 }
 export const MAX_PUSH = 0.3;
 
-export type Op = HealOp | RetouchOp | BackgroundOp | WarpOp | AdjustOp | GeometryOp;
+/**
+ * Remove object: an accepted fill, stored as an RGBA layer (PNG next to the draft) placed over
+ * box = [x, y, w, h] in orig px. Strokes and seed are kept so the outline can be shown and "try again" re-run.
+ */
+export interface RemoveOp {
+  id: OpId;
+  type: 'remove';
+  enabled: boolean;
+  box: [number, number, number, number];
+  layerFile: string;
+  strokes: Stroke[];
+  seed: number;
+}
+
+export type Op = RemoveOp | HealOp | RetouchOp | BackgroundOp | WarpOp | AdjustOp | GeometryOp;
 
 export interface ProjectDoc {
   format: 1;
