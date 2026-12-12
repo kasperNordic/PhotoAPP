@@ -602,6 +602,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                   <Chip key={r} label={t.rtool[r]} icon={isLook(r) ? undefined : r === 'reshape' ? 'reshape' : r} active={rtool === r} onPress={() => pickRtool(r)} />
                 ))}
               </ScrollView>
+              {/* scrolls instead of clipping when an effect needs more rows than the fixed panel height */}
+              <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
               {isLook(rtool) && rop ? (
                 <View style={[s.rowBtns, { minHeight: 36 }]} accessibilityRole="radiogroup" accessibilityLabel={t.color}>
                   {LOOK_PALETTE[rtool].map((c, i) => {
@@ -712,6 +714,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                   <BrushSizes value={brush} onChange={setBrush} />
                 </View>
               )}
+              </ScrollView>
             </View>
           )}
           {tool === 'crop' && (
@@ -810,7 +813,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
 const lastTap = { current: 0 };
 // fixed so the photo never jumps when switching tools or effects
-const PANEL_H = 262;
+const PANEL_H = 290;
 
 function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => void }) {
   if (!ops.length) return <Text style={s.hint}>{t.changesEmpty}</Text>;
