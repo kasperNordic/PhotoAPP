@@ -92,15 +92,18 @@ export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, on
 }
 
 const s = StyleSheet.create({
-  row: { paddingVertical: 4 },
+  row: { paddingTop: 4 },
   head: { flexDirection: 'row', alignItems: 'center' },
   label: { color: colors.text, fontSize: font.body, flex: 1 },
   value: { color: colors.textDim, fontSize: font.small, fontVariant: ['tabular-nums'], marginRight: 12 },
   reset: { minHeight: 32, justifyContent: 'center' },
   resetText: { color: colors.accent, fontSize: font.small },
-  track: { height: touch, justifyContent: 'center' },
-  rail: { height: 2, backgroundColor: colors.line, borderRadius: 1 },
-  fill: { position: 'absolute', height: 2, backgroundColor: colors.accent },
+  track: { height: touch - 6, justifyContent: 'center' },
+  rail: { height: 3, backgroundColor: colors.line, borderRadius: 1.5 },
+  fill: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: colors.accent },
   zero: { position: 'absolute', width: 2, height: 12, marginLeft: -1, backgroundColor: colors.textDim },
-  thumb: { position: 'absolute', width: 22, height: 22, marginLeft: -11, borderRadius: 11, backgroundColor: colors.text, borderWidth: 3, borderColor: colors.bg },
+  thumb: {
+    position: 'absolute', width: 24, height: 24, marginLeft: -12, borderRadius: 12, backgroundColor: colors.text, borderWidth: 4, borderColor: colors.surface,
+    shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 3,
+  },
 });

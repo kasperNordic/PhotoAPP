@@ -5,7 +5,9 @@ import { MAX_MEGAPIXELS, PROJECT_FORMAT_VERSION } from '../config/app';
 import type { ProjectDoc } from '../project/types';
 import { newId } from '../project/types';
 import { loadDoc, saveDoc, type Fs } from './projectStore';
-import { renderDoc, FORMAT_JPEG } from '../render/render';
+import { renderDoc, FORMAT_JPEG, FORMAT_PNG } from '../render/render';
+import { setMask } from '../render/maskStore';
+import type { SkImage } from '@shopify/react-native-skia';
 
 /**
  * Layout: <documents>/drafts/<id>/{original.(jpg|png), project.json(.bak), thumb.jpg}
@@ -82,7 +84,24 @@ export async function loadOriginal(doc: ProjectDoc) {
   const data = await Skia.Data.fromURI(f.uri);
   const img = Skia.Image.MakeImageFromEncoded(data);
   if (!img) throw new ImportError('unreadable');
+  // model masks referenced by the draft (missing file = that op renders as off, draft still opens)
+  for (const op of doc.ops) {
+    const file = op.type === 'background' ? op.maskFile : op.type === 'remove' ? op.layerFile : null;
+    if (!file) continue;
+    const mf = new File(draftDir(doc.id), file);
+    if (!mf.exists) continue;
+    const m = Skia.Image.MakeImageFromEncoded(await Skia.Data.fromURI(mf.uri));
+    if (m) setMask(doc.id, file, m);
+  }
   return img;
+}
+
+/** Store a model mask next to the draft (PNG, lossless) and make it available to the renderer. */
+export async function saveMask(doc: ProjectDoc, file: string, img: SkImage) {
+  const f = new File(draftDir(doc.id), file);
+  if (!f.exists) f.create();
+  f.write(img.encodeToBytes(FORMAT_PNG as never));
+  setMask(doc.id, file, img);
 }
 
 export async function persist(doc: ProjectDoc) {

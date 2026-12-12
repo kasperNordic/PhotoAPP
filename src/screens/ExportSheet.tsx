@@ -6,14 +6,15 @@ import type { SkImage } from '@shopify/react-native-skia';
 import { t } from '../i18n';
 import { colors, font, touch } from '../ui/theme';
 import type { ProjectDoc } from '../project/types';
-import { exportImage, exportSize, saveToPhotos, shareFile, type ExportFormat, type ExportStage } from '../editor/exporter';
+import { exportImage, exportSize, hasTransparency, saveToPhotos, shareFile, type ExportFormat, type ExportStage } from '../editor/exporter';
 
 type Status = { kind: 'idle' } | { kind: 'busy'; stage: ExportStage | 'saving' } | { kind: 'done'; w: number; h: number } | { kind: 'error'; msg: string };
 
 const stageText = { rendering: t.exportRendering, writing: t.exportWriting, verifying: t.exportVerifying, saving: t.exportSaving };
 
 export function ExportSheet({ doc, original, onClose }: { doc: ProjectDoc; original: SkImage; onClose: () => void }) {
-  const [format, setFormat] = useState<ExportFormat>(doc.source.mime === 'image/png' ? 'png' : 'jpeg');
+  const transparent = hasTransparency(doc);
+  const [format, setFormat] = useState<ExportFormat>(doc.source.mime === 'image/png' || transparent ? 'png' : 'jpeg');
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const files = useRef<File[]>([]);
   const size = exportSize(doc);
@@ -55,6 +56,7 @@ export function ExportSheet({ doc, original, onClose }: { doc: ProjectDoc; origi
           <Text style={s.meta}>
             {t.size(size.w, size.h)} · sRGB · {t.gpsNote}
           </Text>
+          {transparent && <Text style={s.meta}>{format === 'png' ? t.pngAlpha : t.jpegWhite}</Text>}
           <View style={s.status} accessibilityLiveRegion="polite">
             {status.kind === 'busy' && (
               <>
