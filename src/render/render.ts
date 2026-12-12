@@ -292,12 +292,25 @@ export function drawStrokes(Skia: SkiaApi, canvas: ReturnType<SkSurface['getCanv
     p.setStrokeWidth(r * 2 * (hard ? 1 : 0.75));
     if (!hard) p.setMaskFilter(Skia.MaskFilter.MakeBlur(BLUR_NORMAL as never, Math.max(0.3, r * 0.25), false));
     if (st.mode === 'erase') p.setBlendMode(DST_OUT as never);
-    const path = Skia.PathBuilder.Make();
-    path.moveTo(st.pts[0] * scale, st.pts[1] * scale);
-    if (st.pts.length === 2) path.lineTo(st.pts[0] * scale + 0.01, st.pts[1] * scale);
-    for (let i = 2; i + 1 < st.pts.length; i += 2) path.lineTo(st.pts[i] * scale, st.pts[i + 1] * scale);
-    canvas.drawPath(path.detach(), p);
+    canvas.drawPath(strokePath(Skia, st.pts, scale), p);
   }
+}
+
+/** Smooth curve through the sampled points (quadratic segments between midpoints): no corners from finger jitter. */
+export function strokePath(Skia: SkiaApi, pts: number[], scale: number) {
+  const path = Skia.PathBuilder.Make();
+  const n = pts.length / 2;
+  path.moveTo(pts[0] * scale, pts[1] * scale);
+  if (n === 1) path.lineTo(pts[0] * scale + 0.01, pts[1] * scale);
+  else if (n === 2) path.lineTo(pts[2] * scale, pts[3] * scale);
+  else {
+    for (let i = 1; i < n - 1; i++) {
+      const x = pts[i * 2] * scale, y = pts[i * 2 + 1] * scale;
+      path.quadTo(x, y, (x + pts[i * 2 + 2] * scale) / 2, (y + pts[i * 2 + 3] * scale) / 2);
+    }
+    path.lineTo(pts[n * 2 - 2] * scale, pts[n * 2 - 1] * scale);
+  }
+  return path.detach();
 }
 
 const REGION_SIDE = 160;
