@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkImageView, ImageShader, Line, Path, Rect, Skia, type SkImage } from '@shopify/react-native-skia';
+import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkImageView, ImageShader, Line, Path, Rect, RoundedRect, Skia, type SkImage } from '@shopify/react-native-skia';
 import { GestureDetector, useExclusiveGestures, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import { useDerivedValue, useSharedValue, withTiming } from 'react-native-reanimated';
 import { t } from '../i18n';
@@ -22,7 +22,7 @@ import type { FaceBox } from '../ml/blazeface';
 import { findHealSource, offsetFor } from '../render/healSource';
 import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
-import { quickFinish } from '../editor/quickFinish';
+import { quickFinish, seedsFromBoxes } from '../editor/quickFinish';
 import { computeRemoval, newRemoveOp } from '../editor/removeObject';
 import { setMask } from '../render/maskStore';
 
@@ -217,10 +217,28 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   };
   // auto effects: a tap on a face picks it (one undo step); with several faces, tap the one you want
   const [noSkin, setNoSkin] = useState(false);
+  // faces found by the on-device detector (orig px): drawn as frames, tap one to work on it
+  const [faces, setFaces] = useState<FaceBox[]>([]);
+  useEffect(() => {
+    if (!base) return;
+    let live = true;
+    detectFaces(base)
+      .then((f) => live && setFaces(f.map((b) => ({ ...b, x: b.x / ps, y: b.y / ps, w: b.w / ps, h: b.h / ps }))))
+      .catch(() => {}); // no frames; tapping the face still works
+    return () => void (live = false);
+  }, [base, ps]);
+  const faceAt = (p: { x: number; y: number } | undefined | null) => (p ? faces.findIndex((f) => Math.abs(p.x - f.x) <= f.w / 2 && Math.abs(p.y - f.y) <= f.h / 2) : -1);
   const pickFace = (x: number, y: number) => {
     if (!healed) return;
-    const o = screenToOrig(x, y);
+    let o = screenToOrig(x, y);
     if (o.x < 0 || o.y < 0 || o.x >= W || o.y >= H) return;
+    // a tap inside a face frame picks that face; the seed goes where its skin surely is (not on an eye or beard)
+    const fi = faceAt(o);
+    if (fi >= 0) {
+      const f = faces[fi];
+      const sd = seedsFromBoxes(Skia, healed, [{ x: f.x * ps, y: f.y * ps, w: f.w * ps, h: f.h * ps }])[0];
+      if (sd) o = { x: sd.x / ps, y: sd.y / ps };
+    }
     const next = withRop({ auto: true, seed: { x: o.x, y: o.y } });
     const probe = next.find((q): q is RetouchOp => q.type === 'retouch' && q.effect === rtool)!;
     const found = hasSkinAt(probe);
@@ -407,9 +425,9 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const runQuickFinish = async () => {
     if (!healed || finishBusy) return;
     setFinishBusy(true);
-    let boxes: FaceBox[] | undefined;
+    let boxes: FaceBox[] | undefined = faces.length ? faces.map((f) => ({ ...f, x: f.x * ps, y: f.y * ps, w: f.w * ps, h: f.h * ps })) : undefined;
     try {
-      boxes = await detectFaces(healed);
+      boxes ??= await detectFaces(healed);
     } catch {
       // no detector (should not happen): the skin heuristic in quickFinish takes over
     }
@@ -560,6 +578,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     );
 
   const markers = tool === 'retouch' && rtool === 'spot' && !showBefore && !wholeOriginal;
+  const faceFrames = faces.length > 0 && tool === 'retouch' && rtool !== 'spot' && rtool !== 'remove' && rtool !== 'reshape' && !isLook(rtool) && RETOUCH_DEFAULT[rtool].auto && !showBefore && !finger;
   // offset loupe: 2× of what is under the finger, shown above it (below when near the top)
   const LOUPE = 64;
   const loupe = finger && display ? (() => {
@@ -582,7 +601,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           hitSlop={4}
         >
           {finishBusy ? <ActivityIndicator color={colors.accent} /> : <Icon name="sparkle" size={20} color={colors.accent} />}
-          <Text style={s.autoText}>{t.autoShort}</Text>
+          <Text style={s.autoText} maxFontSizeMultiplier={1.15}>{t.autoShort}</Text>
         </Pressable>
         <Pressable
         style={[s.btn, showBefore && { backgroundColor: colors.accent }]}
@@ -606,7 +625,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
         <Btn icon="undo" label={t.undo} disabled={!hist.past.length} onPress={() => (setHist(undo), tick())} />
         <Btn icon="redo" label={t.redo} disabled={!hist.future.length} onPress={() => (setHist(redo), tick())} />
         <Pressable style={s.save} onPress={() => (flush(), setExporting(true))} accessibilityRole="button" accessibilityLabel={t.save} disabled={!original}>
-          <Text style={s.saveText}>{t.save}</Text>
+          <Text style={s.saveText} maxFontSizeMultiplier={1.15}>{t.save}</Text>
         </Pressable>
       </View>
 
@@ -643,6 +662,19 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                       strokeJoin="round"
                       color={liveStroke.mode === 'erase' ? 'rgba(255,255,255,0.45)' : 'rgba(30,156,120,0.32)'}
                     />
+                  </Group>
+                )}
+                {faceFrames && (
+                  // detected faces; the one the current tool works on is highlighted
+                  <Group matrix={maskMatrix}>
+                    {faces.map((f, i) => {
+                      const on = i === faceAt(rop?.seed);
+                      return (
+                        <RoundedRect key={i} x={(f.x - f.w * 0.6) * ps} y={(f.y - f.h * 0.75) * ps} width={f.w * 1.2 * ps} height={f.h * 1.4 * ps} r={f.w * 0.3 * ps} style="stroke" strokeWidth={on ? 2.5 : 1.5} color={on ? colors.accent : 'rgba(255,255,255,0.85)'}>
+                          {!on && <DashPathEffect intervals={[6, 5]} />}
+                        </RoundedRect>
+                      );
+                    })}
                   </Group>
                 )}
                 {markers &&
@@ -913,7 +945,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
           >
             <View style={[s.toolPill, tool === tl.id && s.toolPillOn]}>
               <Icon name={tl.icon} size={22} color={tool === tl.id ? colors.inkText : colors.text} />
-              <Text style={[s.toolText, tool === tl.id && { color: colors.inkText, fontWeight: '600' }]} numberOfLines={1}>{t.tools[tl.id]}</Text>
+              <Text style={[s.toolText, tool === tl.id && { color: colors.inkText, fontWeight: '600' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={1.1}>{t.tools[tl.id]}</Text>
             </View>
           </Pressable>
         ))}
@@ -1012,7 +1044,7 @@ function Segmented({ value, options, onChange }: { value: string; options: { id:
     <View style={s.seg} accessibilityRole="radiogroup">
       {options.map((o) => (
         <Pressable key={o.id} style={[s.segItem, value === o.id && s.segOn]} onPress={() => onChange(o.id)} accessibilityRole="radio" accessibilityState={{ checked: value === o.id }} accessibilityLabel={o.label}>
-          <Text style={[s.chipText, value === o.id && { color: colors.accentInk, fontWeight: '600' }]}>{o.label}</Text>
+          <Text maxFontSizeMultiplier={1.15} style={[s.chipText, value === o.id && { color: colors.accentInk, fontWeight: '600' }]}>{o.label}</Text>
         </Pressable>
       ))}
     </View>
@@ -1038,7 +1070,7 @@ function Chip({ label, icon, onPress, active, small }: { label: string; icon?: I
       hitSlop={small ? 4 : 0}
     >
       {icon && <Icon name={icon} size={18} color={active ? colors.inkText : colors.text} />}
-      <Text style={[s.chipText, active && { color: colors.inkText, fontWeight: '600' }]}>{label}</Text>
+      <Text maxFontSizeMultiplier={1.15} style={[s.chipText, active && { color: colors.inkText, fontWeight: '600' }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -1047,11 +1079,11 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
   msg: { color: colors.text, fontSize: font.body, textAlign: 'center', paddingHorizontal: 32 },
-  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, minHeight: 52, gap: 6 },
-  autoBtn: { width: 'auto', paddingHorizontal: 12, flexDirection: 'row', gap: 4 },
+  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 52, gap: 5 },
+  autoBtn: { width: 'auto', paddingHorizontal: 10, flexDirection: 'row', gap: 4 },
   autoText: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  btn: { ...glass, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', shadowOpacity: 0.06 },
-  save: { minHeight: 44, paddingHorizontal: 22, borderRadius: 22, backgroundColor: colors.ink, justifyContent: 'center', marginLeft: 4 },
+  btn: { ...glass, width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', shadowOpacity: 0.06 },
+  save: { minHeight: 42, paddingHorizontal: 16, borderRadius: 21, backgroundColor: colors.ink, justifyContent: 'center', flexShrink: 0 },
   saveText: { color: colors.inkText, fontSize: font.body, fontWeight: '600' },
   compare: { ...glass, position: 'absolute', right: 14, bottom: 14, width: touch, height: touch, borderRadius: touch / 2, alignItems: 'center', justifyContent: 'center' },
   panel: { marginHorizontal: 8, marginTop: 6, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, borderRadius: 24 },
@@ -1079,10 +1111,10 @@ const s = StyleSheet.create({
   sizePill: { height: 38, borderRadius: 19, backgroundColor: colors.surfaceHi, borderWidth: 1, borderColor: colors.glassEdge, justifyContent: 'center', overflow: 'hidden' },
   sizeKnob: { position: 'absolute', top: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', shadowColor: '#24453A', shadowOpacity: 0.18, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
   chipText: { color: colors.text, fontSize: font.small },
-  tools: { flexDirection: 'row', marginHorizontal: 8, marginTop: 6, borderRadius: 28, paddingHorizontal: 5, paddingVertical: 5 },
-  tool: { flex: 1, minHeight: 50, alignItems: 'center', justifyContent: 'center', gap: 1 },
-  toolPill: { alignItems: 'center', justifyContent: 'center', gap: 2, minWidth: 56, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 18 },
-  toolPillOn: { backgroundColor: colors.ink, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
+  tools: { flexDirection: 'row', marginHorizontal: 8, marginTop: 6, borderRadius: 28, paddingHorizontal: 4, paddingVertical: 5, overflow: 'hidden' },
+  tool: { flex: 1, minHeight: 50, alignItems: 'stretch', justifyContent: 'center' },
+  toolPill: { alignItems: 'center', justifyContent: 'center', gap: 2, marginHorizontal: 2, paddingHorizontal: 2, paddingVertical: 5, borderRadius: 20, overflow: 'hidden' },
+  toolPillOn: { backgroundColor: colors.ink },
   toolText: { color: colors.text, fontSize: 10, fontWeight: '500' },
   changeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   changeText: { color: colors.text, fontSize: font.body, flex: 1 },

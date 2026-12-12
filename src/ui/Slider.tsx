@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { colors, font } from './theme';
 import { t } from '../i18n';
 
@@ -15,49 +16,70 @@ interface Props {
   /** on release: one history entry */
   onCommit: (v: number) => void;
   format?: (v: number) => string;
+  /** smallest change; default one shown unit */
+  step?: number;
 }
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+/** Drag gain: the thumb moves at 40% of the finger, so one step is ~3 px of travel and easy to stop on. */
+const GAIN = 0.4;
 
-export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, onCommit, format }: Props) {
+export function snap(v: number, min: number, max: number, step: number) {
+  return clamp(Math.round((v - min) / step) * step + min, min, max);
+}
+
+export function Slider({ label, value, min = -1, max = 1, zero = 0, step: stepProp, onChange, onCommit, format }: Props) {
+  // one step = one shown unit (1 or 1 %; 0.1° for wide ranges)
+  const step = stepProp ?? (max - min <= 2 ? 0.01 : 0.1);
   const [width, setWidth] = useState(1);
   const live = useRef(value);
-  const start = useRef(0);
+  const start = useRef({ v: 0, x: 0 });
+  const tick = useRef(0);
   live.current = value;
   const frac = (v: number) => (v - min) / (max - min);
   const shown = format ? format(value) : t.value(Math.round(value * 100));
 
+  const ref = useRef({ width, min, max, step, onChange, onCommit });
+  ref.current = { width, min, max, step, onChange, onCommit };
+  const set = (v: number) => {
+    const r = ref.current;
+    const n = snap(v, r.min, r.max, r.step);
+    if (n === live.current) return;
+    live.current = n;
+    r.onChange(n);
+    const now = Date.now();
+    if (now - tick.current > 35) (tick.current = now), Haptics.selectionAsync().catch(() => {}); // a click per step
+  };
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => {
-        start.current = live.current;
+      onPanResponderGrant: (e) => {
+        start.current = { v: live.current, x: e.nativeEvent.locationX };
       },
       onPanResponderMove: (_, g) => {
-        // relative drag: fine control, finger does not cover the value
-        const v = clamp(start.current + (g.dx / widthRef.current) * (maxRef.current - minRef.current), minRef.current, maxRef.current);
-        live.current = v;
-        onChangeRef.current(v);
+        // relative, slowed-down drag: the finger never covers the value and does not overshoot
+        const r = ref.current;
+        set(start.current.v + (g.dx / r.width) * (r.max - r.min) * GAIN);
       },
-      onPanResponderRelease: () => onCommitRef.current(live.current),
-      onPanResponderTerminate: () => onCommitRef.current(live.current),
+      onPanResponderRelease: (_, g) => {
+        const r = ref.current;
+        // a tap beside the thumb nudges exactly one step towards the tap
+        if (Math.abs(g.dx) < 4 && Math.abs(g.dy) < 8) {
+          const thumbX = ((start.current.v - r.min) / (r.max - r.min)) * r.width;
+          if (Math.abs(start.current.x - thumbX) > 14) set(start.current.v + (start.current.x > thumbX ? r.step : -r.step));
+        }
+        r.onCommit(live.current);
+      },
+      onPanResponderTerminate: () => ref.current.onCommit(live.current),
     }),
   ).current;
-  const widthRef = useRef(width), minRef = useRef(min), maxRef = useRef(max);
-  const onChangeRef = useRef(onChange), onCommitRef = useRef(onCommit);
-  widthRef.current = width;
-  minRef.current = min;
-  maxRef.current = max;
-  onChangeRef.current = onChange;
-  onCommitRef.current = onCommit;
 
-  const step = (max - min) / 20;
   const fz = frac(zero), fv = frac(value);
   return (
     <View style={s.row}>
-      <Text style={s.label} numberOfLines={1}>
+      <Text style={s.label} numberOfLines={1} maxFontSizeMultiplier={1.15}>
         {label}
       </Text>
       <View
@@ -68,7 +90,7 @@ export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, on
         accessibilityLabel={label}
         accessibilityValue={{ text: shown }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={(e) => onCommit(clamp(value + (e.nativeEvent.actionName === 'increment' ? step : -step), min, max))}
+        onAccessibilityAction={(e) => onCommit(snap(value + (e.nativeEvent.actionName === 'increment' ? step : -step), min, max, step))}
         {...responder.panHandlers}
       >
         <View style={s.rail} />
@@ -78,7 +100,7 @@ export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, on
       </View>
       {/* the value doubles as reset: one tap returns to neutral */}
       <Pressable onPress={() => onCommit(zero)} disabled={value === zero} accessibilityRole="button" accessibilityLabel={`${t.reset} ${label}: ${shown}`} hitSlop={8} style={s.reset}>
-        <Text style={[s.value, value !== zero && { color: colors.accent }]}>{shown}</Text>
+        <Text maxFontSizeMultiplier={1.15} style={[s.value, value !== zero && { color: colors.accent }]}>{shown}</Text>
       </Pressable>
     </View>
   );
