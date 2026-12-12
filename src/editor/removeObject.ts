@@ -5,7 +5,7 @@ import { drawRemovals, drawStrokes } from '../render/render';
 import { inpaint } from './inpaint';
 
 /** Longest side of the working crop. Bigger = sharper fill on large objects, but slower on the phone. */
-export const REMOVE_WORK_SIDE = 640;
+export const REMOVE_WORK_SIDE = 480; // PatchMatch runs interpreted on the phone: 640 took ~20 s for a big object, 480 ~5 s
 
 const RGBA = { colorType: 4, alphaType: 3 } as const; // RGBA_8888, Unpremul
 

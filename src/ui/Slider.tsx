@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, font, touch } from './theme';
+import { colors, font } from './theme';
 import { t } from '../i18n';
 
 interface Props {
@@ -57,20 +57,9 @@ export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, on
   const fz = frac(zero), fv = frac(value);
   return (
     <View style={s.row}>
-      <View style={s.head}>
-        <Text style={s.label}>{label}</Text>
-        <Text style={s.value}>{shown}</Text>
-        <Pressable
-          onPress={() => onCommit(zero)}
-          disabled={value === zero}
-          accessibilityRole="button"
-          accessibilityLabel={`${t.reset} ${label}`}
-          hitSlop={8}
-          style={s.reset}
-        >
-          <Text style={[s.resetText, value === zero && { opacity: 0.35 }]}>{t.reset}</Text>
-        </Pressable>
-      </View>
+      <Text style={s.label} numberOfLines={1}>
+        {label}
+      </Text>
       <View
         style={s.track}
         onLayout={(e) => setWidth(Math.max(1, e.nativeEvent.layout.width))}
@@ -87,23 +76,25 @@ export function Slider({ label, value, min = -1, max = 1, zero = 0, onChange, on
         <View style={[s.zero, { left: `${fz * 100}%` }]} />
         <View style={[s.thumb, { left: `${fv * 100}%` }]} />
       </View>
+      {/* the value doubles as reset: one tap returns to neutral */}
+      <Pressable onPress={() => onCommit(zero)} disabled={value === zero} accessibilityRole="button" accessibilityLabel={`${t.reset} ${label}: ${shown}`} hitSlop={8} style={s.reset}>
+        <Text style={[s.value, value !== zero && { color: colors.accent }]}>{shown}</Text>
+      </Pressable>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  row: { paddingTop: 4 },
-  head: { flexDirection: 'row', alignItems: 'center' },
-  label: { color: colors.text, fontSize: font.body, flex: 1 },
-  value: { color: colors.textDim, fontSize: font.small, fontVariant: ['tabular-nums'], marginRight: 12 },
-  reset: { minHeight: 32, justifyContent: 'center' },
-  resetText: { color: colors.accent, fontSize: font.small },
-  track: { height: touch - 6, justifyContent: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 42 },
+  label: { color: colors.text, fontSize: font.small, width: 86 },
+  value: { color: colors.textDim, fontSize: font.small, fontVariant: ['tabular-nums'], textAlign: 'right' },
+  reset: { width: 48, minHeight: 36, justifyContent: 'center' },
+  track: { flex: 1, height: 40, justifyContent: 'center' },
   rail: { height: 3, backgroundColor: colors.line, borderRadius: 1.5 },
   fill: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: colors.accent },
-  zero: { position: 'absolute', width: 2, height: 12, marginLeft: -1, backgroundColor: colors.textDim },
+  zero: { position: 'absolute', width: 2, height: 10, marginLeft: -1, backgroundColor: colors.textDim },
   thumb: {
-    position: 'absolute', width: 24, height: 24, marginLeft: -12, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 6, borderColor: colors.accent,
+    position: 'absolute', width: 22, height: 22, marginLeft: -11, borderRadius: 11, backgroundColor: '#FFFFFF', borderWidth: 6, borderColor: colors.accent,
     shadowColor: '#24453A', shadowOpacity: 0.25, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 3,
   },
 });

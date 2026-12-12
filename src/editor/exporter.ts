@@ -31,7 +31,7 @@ export async function exportImage(
   onStage('writing');
   const file = new File(Paths.cache, `export-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`);
   file.create();
-  file.write(bytes);
+  await file.write(bytes);
   onStage('verifying');
   const back = Skia.Image.MakeImageFromEncoded(Skia.Data.fromBytes(await file.bytes()));
   const want = exportSize(doc);

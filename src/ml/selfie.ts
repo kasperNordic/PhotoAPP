@@ -6,6 +6,7 @@ export const SEG_SIZE = 256;
 
 /** Resize (stretch, like MediaPipe's own preprocessing) and convert to the model's input tensor. */
 export function toTensor(Skia: SkiaApi, img: SkImage): Float32Array {
+  img = img.makeNonTextureImage() ?? img; // a GPU texture drawn into a CPU surface comes out empty on Android
   const surf = Skia.Surface.Make(SEG_SIZE, SEG_SIZE);
   if (!surf) throw new Error('segment surface failed');
   surf.getCanvas().drawImageRectOptions(img, Skia.XYWHRect(0, 0, img.width(), img.height()), Skia.XYWHRect(0, 0, SEG_SIZE, SEG_SIZE), 1 as never, 2 as never, Skia.Paint());

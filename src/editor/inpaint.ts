@@ -94,18 +94,20 @@ function validCentres(l: Level, half: number): Int32Array {
 }
 
 function dist(l: Level, p: number, q: number, half: number, best: number, holeW = 1): number {
-  const px = p % l.w, py = (p / l.w) | 0, qx = q % l.w, qy = (q / l.w) | 0;
+  // locals instead of property reads: this is the hot loop, and Hermes interprets it
+  const W = l.w, H = l.h, img = l.img, hole = l.hole;
+  const px = p % W, py = (p / W) | 0, off = (q - p) * 3;
+  const x0 = px - half < 0 ? -px : -half, x1 = px + half >= W ? W - 1 - px : half;
   let d = 0;
   for (let dy = -half; dy <= half; dy++) {
     const ty = py + dy;
-    if (ty < 0 || ty >= l.h) continue;
-    for (let dx = -half; dx <= half; dx++) {
-      const tx = px + dx;
-      if (tx < 0 || tx >= l.w) continue;
-      const a = (ty * l.w + tx) * 3, b = ((qy + dy) * l.w + qx + dx) * 3;
-      const r = l.img[a] - l.img[b], g = l.img[a + 1] - l.img[b + 1], bl = l.img[a + 2] - l.img[b + 2];
+    if (ty < 0 || ty >= H) continue;
+    const row = ty * W + px;
+    for (let dx = x0; dx <= x1; dx++) {
+      const t = row + dx, a = t * 3, b = a + off;
+      const r = img[a] - img[b], g = img[a + 1] - img[b + 1], bl = img[a + 2] - img[b + 2];
       const e = r * r + g * g + bl * bl;
-      d += l.hole[ty * l.w + tx] ? e * holeW : e;
+      d += hole[t] ? e * holeW : e;
     }
     if (d >= best) return d;
   }
@@ -188,7 +190,7 @@ export function inpaint({ rgba, w, h, hole, seed = 1 }: InpaintInput): Uint8Arra
       cost[p] = dist(l, p, q, half, Infinity);
     }
 
-    const iters = li === 0 ? 3 : 5;
+    const iters = li === 0 ? 2 : 4;
     for (let it = 0; it < iters; it++) {
       // the coarsest guess is a smooth average: trusting it attracts flat patches ("blobs"),
       // so match on the known border only at first, then trust the fill more as it improves
@@ -212,7 +214,8 @@ export function inpaint({ rgba, w, h, hole, seed = 1 }: InpaintInput): Uint8Arra
             if (qx >= 0 && qx < l.w) tryQ(q + step);
           }
           if (ny >= 0 && ny < l.h && map[ny * l.w + x] >= 0) tryQ(map[ny * l.w + x] + step * l.w);
-          for (let r = Math.max(l.w, l.h); r >= 1; r >>= 1) {
+          // random search once per iteration: the second scan only propagates (halves the cost on the phone)
+          if (pass === 0) for (let r = Math.max(l.w, l.h); r >= 1; r >>= 1) {
             const qx = (bq % l.w) + Math.round((rand() * 2 - 1) * r), qy = ((bq / l.w) | 0) + Math.round((rand() * 2 - 1) * r);
             if (qx >= 0 && qy >= 0 && qx < l.w && qy < l.h) tryQ(qy * l.w + qx);
           }

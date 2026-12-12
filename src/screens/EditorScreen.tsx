@@ -16,7 +16,8 @@ import { LOOK_EFFECTS, LOOK_PALETTE, newId, RETOUCH_DEFAULT, ZERO_ADJUST, type L
 import { commit, initHistory, preview, redo, removeOp, replaceOp, undo, visible, cancelDraft, type History } from '../project/history';
 import { apply, defaultGeometry, fitGeometry, geometryMatrix, getGeometry, invert } from '../project/geometry';
 import { drawStrokes, maskPreview, readWindow, renderFinal, renderHealed, skinRegion, subjectMask, toSk } from '../render/render';
-import { segmentPerson } from '../ml/segment';
+import { detectFaces, segmentPerson } from '../ml/segment';
+import type { FaceBox } from '../ml/blazeface';
 import { findHealSource, offsetFor } from '../render/healSource';
 import { loadOriginal, persist, saveMask, writeThumb } from '../storage/drafts';
 import { ExportSheet } from './ExportSheet';
@@ -352,6 +353,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
   // ---------- background ----------
   const [seg, setSeg] = useState<'idle' | 'busy' | 'none' | 'error'>('idle');
+  const [segMsg, setSegMsg] = useState('');
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
   const findSubject = async () => {
@@ -369,7 +371,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
       setHist((h) => commit(h, [...h.present.filter((o) => o.type !== 'background'), op]));
       setSeg('idle');
       tick();
-    } catch {
+    } catch (e) {
+      setSegMsg(String((e as Error)?.message ?? e).slice(0, 80));
       setSeg('error');
     }
   };
@@ -389,9 +392,18 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
   // ---------- quick finish ----------
   const [finishNote, setFinishNote] = useState(false);
-  const runQuickFinish = () => {
-    if (!healed) return;
-    commitOps(quickFinish(Skia, healed, ps, hist.present)); // one undo step for the whole suggestion
+  const [finishBusy, setFinishBusy] = useState(false);
+  const runQuickFinish = async () => {
+    if (!healed || finishBusy) return;
+    setFinishBusy(true);
+    let boxes: FaceBox[] | undefined;
+    try {
+      boxes = await detectFaces(healed);
+    } catch {
+      // no detector (should not happen): the skin heuristic in quickFinish takes over
+    }
+    setFinishBusy(false);
+    commitOps(quickFinish(Skia, healed, ps, hist.present, boxes)); // one undo step for the whole suggestion
     tick();
     setFinishNote(true);
     setTimeout(() => setFinishNote(false), 3500);
@@ -459,6 +471,23 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   });
   const gestures = useSimultaneousGestures(pinch, nav, tap, marker, paint, pusher);
 
+  // ---------- transient hint over the photo (keeps the panel small) ----------
+  const hint = (() => {
+    if (tool === 'background') return seg === 'none' ? t.bgNone : seg === 'error' ? `${t.bgError}${segMsg ? ` (${segMsg})` : ''}` : bgop ? (bgop.mode === 'remove' ? t.removeHint : null) : t.bgHint;
+    if (tool !== 'retouch' && tool !== 'look') return null;
+    if (rtool === 'spot') return t.spotHint;
+    if (rtool === 'reshape' || rtool === 'remove') return t.rtoolHint[rtool];
+    if (noSkin) return t.noSkin;
+    return RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool];
+  })();
+  const [hintShown, setHintShown] = useState(false);
+  useEffect(() => {
+    if (!hint) return setHintShown(false);
+    setHintShown(true);
+    const id = setTimeout(() => setHintShown(false), seg === 'error' || seg === 'none' || noSkin ? 9000 : 4000);
+    return () => clearTimeout(id);
+  }, [hint]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---------- light ----------
   const adjust = ops.find((o): o is AdjustOp => o.type === 'adjust');
   const params = adjust?.params ?? ZERO_ADJUST;
@@ -491,6 +520,26 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
       <View style={s.top}>
         <Btn icon="back" label={t.back} onPress={() => (flush(), onClose())} />
         <View style={{ flex: 1 }} />
+        <Btn icon="sparkle" label={t.quickFinish} onPress={runQuickFinish} disabled={!display || finishBusy} accent />
+        <Pressable
+        style={[s.btn, showBefore && { backgroundColor: colors.accent }]}
+        onPressIn={() => setBefore(true)}
+        onPressOut={() => setBefore(false)}
+        onLongPress={() => {}}
+        delayLongPress={10000}
+        onPress={() => {
+          const now = Date.now();
+          if (now - lastTap.current < 350) setBeforeLocked((v) => !v);
+          lastTap.current = now;
+        }}
+        accessibilityRole="switch"
+        accessibilityLabel={t.compare}
+        accessibilityHint={t.compareHint}
+        accessibilityState={{ checked: beforeLocked }}
+        onAccessibilityTap={() => setBeforeLocked((v) => !v)}
+        >
+        <Icon name="compare" color={showBefore ? colors.accentInk : colors.text} />
+        </Pressable>
         <Btn icon="undo" label={t.undo} disabled={!hist.past.length} onPress={() => (setHist(undo), tick())} />
         <Btn icon="redo" label={t.redo} disabled={!hist.future.length} onPress={() => (setHist(redo), tick())} />
         <Pressable style={s.save} onPress={() => (flush(), setExporting(true))} accessibilityRole="button" accessibilityLabel={t.save} disabled={!original}>
@@ -553,44 +602,19 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             </Canvas>
           </GestureDetector>
         )}
-        {display && (
-          <View style={s.finishWrap} pointerEvents="box-none">
-            <Pressable style={({ pressed }) => [s.finish, pressed && { opacity: 0.8 }]} onPress={runQuickFinish} accessibilityRole="button" accessibilityLabel={t.quickFinish} accessibilityHint={t.quickFinishHint}>
-              <Icon name="sparkle" size={18} color={colors.accent} />
-              <Text style={s.finishText}>{t.quickFinish}</Text>
-            </Pressable>
-            {finishNote && (
-              <Text style={s.finishNote} accessibilityLiveRegion="polite">
-                {t.quickFinishDone}
-              </Text>
-            )}
+        {(hintShown || finishNote) && (
+          <View style={s.hintWrap} pointerEvents="none">
+            <Text style={s.hintPill} accessibilityLiveRegion="polite" numberOfLines={3}>
+              {finishNote ? t.quickFinishDone : hint}
+            </Text>
           </View>
         )}
-        <Pressable
-          style={[s.compare, showBefore && { backgroundColor: colors.accent }]}
-          onPressIn={() => setBefore(true)}
-          onPressOut={() => setBefore(false)}
-          onLongPress={() => {}}
-          delayLongPress={10000}
-          onPress={() => {
-            const now = Date.now();
-            if (now - lastTap.current < 350) setBeforeLocked((v) => !v);
-            lastTap.current = now;
-          }}
-          accessibilityRole="switch"
-          accessibilityLabel={t.compare}
-          accessibilityHint={t.compareHint}
-          accessibilityState={{ checked: beforeLocked }}
-          onAccessibilityTap={() => setBeforeLocked((v) => !v)}
-        >
-          <Icon name="compare" color={showBefore ? colors.accentInk : colors.text} />
-        </Pressable>
       </View>
 
       {tool && (
         <View style={s.panel}>
           {tool === 'light' && (
-            <ScrollView style={{ maxHeight: 220 }}>
+            <ScrollView style={{ maxHeight: 176 }}>
               {(Object.keys(t.light) as (keyof AdjustParams)[]).map((key) => (
                 <Slider
                   key={key}
@@ -603,14 +627,12 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             </ScrollView>
           )}
           {(tool === 'retouch' || tool === 'look') && (
-            <View style={{ flex: 1 }}>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 48 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
+            <View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 44 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
                 {(tool === 'look' ? LOOK_TOOLS : RTOOLS).map((r) => (
                   <Chip key={r} label={t.rtool[r]} icon={isLook(r) ? undefined : r === 'reshape' ? 'reshape' : r} active={rtool === r} onPress={() => pickRtool(r)} />
                 ))}
               </ScrollView>
-              {/* scrolls instead of clipping when an effect needs more rows than the fixed panel height */}
-              <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
               {isLook(rtool) && rop ? (
                 <View style={[s.rowBtns, { minHeight: 36 }]} accessibilityRole="radiogroup" accessibilityLabel={t.color}>
                   {LOOK_PALETTE[rtool].map((c, i) => {
@@ -629,11 +651,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                     );
                   })}
                 </View>
-              ) : (
-              <Text style={s.hint} numberOfLines={2}>
-                {rtool === 'spot' ? t.spotHint : rtool === 'reshape' || rtool === 'remove' ? t.rtoolHint[rtool] : noSkin ? t.noSkin : RETOUCH_DEFAULT[rtool].auto && !rop?.seed ? t.tapFace : t.rtoolHint[rtool]}
-              </Text>
-              )}
+              ) : null}
               {rtool === 'remove' ? (
                 <>
                   {rm.result ? (
@@ -644,30 +662,30 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                       {rmBusy && <ActivityIndicator color={colors.accent} />}
                     </View>
                   ) : (
-                    <>
-                      <View style={s.rowBtns}>
-                        <Segmented value={brushMode} options={[{ id: 'paint', label: t.brush }, { id: 'erase', label: t.eraser }]} onChange={(v) => setBrushMode(v as Stroke['mode'])} />
-                        <BrushSizes value={brush} onChange={setBrush} />
-                      </View>
+                    // one row, same height as the result row: the photo must not jump while painting
+                    <View style={s.rowBtns}>
+                      <Segmented value={brushMode} options={[{ id: 'paint', label: t.brush }, { id: 'erase', label: t.eraser }]} onChange={(v) => setBrushMode(v as Stroke['mode'])} />
+                      <BrushSizes value={brush} onChange={setBrush} cycle />
+                      <View style={{ flex: 1 }} />
                       <Pressable
-                        style={({ pressed }) => [s.cta, (!rm.strokes.length || rmBusy) && { opacity: 0.4 }, pressed && { opacity: 0.85 }]}
+                        style={({ pressed }) => [s.cta, s.ctaCompact, (!rm.strokes.length || rmBusy) && { opacity: 0.4 }, pressed && { opacity: 0.85 }]}
                         onPress={() => runRemove(rm.seed)}
                         disabled={!rm.strokes.length || rmBusy}
                         accessibilityRole="button"
                         accessibilityLabel={t.removeObject}
                         accessibilityState={{ disabled: !rm.strokes.length || rmBusy, busy: rmBusy }}
                       >
-                        {rmBusy ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="remove" color={colors.accentInk} />}
-                        <Text style={s.ctaText}>{rmBusy ? t.removing : t.removeObject}</Text>
+                        {rmBusy ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="remove" color={colors.accentInk} size={18} />}
+                        <Text style={s.ctaText}>{t.removeObject}</Text>
                       </Pressable>
-                    </>
+                    </View>
                   )}
                 </>
               ) : rtool === 'reshape' ? (
                 <View style={s.rowBtns}>
                   <Text style={s.label}>{t.brushSize}</Text>
                   <BrushSizes value={brush} onChange={setBrush} />
-                  {wop && <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, wop.id))} />}
+                  {wop && <IconChip label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, wop.id))} />}
                 </View>
               ) : rtool !== 'spot' ? (
                 <>
@@ -689,12 +707,11 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                       options={[{ id: 'paint', label: t.brush }, { id: 'erase', label: t.eraser }]}
                       onChange={(v) => setBrushMode(v as Stroke['mode'])}
                     />
-                    <BrushSizes value={brush} onChange={setBrush} />
-                  </View>
-                  <View style={s.rowBtns}>
-                    {RETOUCH_DEFAULT[rtool].auto && rop?.seed && <Chip small label={t.autoSkin} icon={rop.auto ? 'check' : undefined} active={rop.auto} onPress={() => commitOps(withRop({ auto: !rop.auto }))} />}
-                    <Chip small label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
-                    {rop && <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, rop.id))} />}
+                    <View style={{ flex: 1 }} />
+                    {RETOUCH_DEFAULT[rtool].auto && rop?.seed && <IconChip label={t.autoSkin} icon="smooth" active={rop.auto} onPress={() => commitOps(withRop({ auto: !rop.auto }))} />}
+                    <IconChip label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
+                    {rop && <IconChip label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, rop.id))} />}
+                    <BrushSizes value={brush} onChange={setBrush} cycle />
                   </View>
                 </>
               ) : sel ? (
@@ -710,9 +727,10 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                     onCommit={(v) => commitOps(replaceOp(hist.present, { ...sel, strength: v }))}
                   />
                   <View style={s.rowBtns}>
-                    <Chip small label={sel.enabled ? t.on : t.off} icon={sel.enabled ? 'eye' : 'eyeOff'} onPress={() => commitOps(replaceOp(hist.present, { ...sel, enabled: !sel.enabled }))} />
-                    <Chip small label={t.removeSpot} icon="trash" onPress={() => (commitOps(removeOp(hist.present, sel.id)), setSelected(null))} />
-                    <Chip small label={t.close} icon="check" onPress={() => setSelected(null)} />
+                    <IconChip label={sel.enabled ? t.on : t.off} icon={sel.enabled ? 'eye' : 'eyeOff'} onPress={() => commitOps(replaceOp(hist.present, { ...sel, enabled: !sel.enabled }))} />
+                    <IconChip label={t.removeSpot} icon="trash" onPress={() => (commitOps(removeOp(hist.present, sel.id)), setSelected(null))} />
+                    <View style={{ flex: 1 }} />
+                    <IconChip label={t.close} icon="check" active onPress={() => setSelected(null)} />
                   </View>
                 </>
               ) : (
@@ -721,7 +739,6 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                   <BrushSizes value={brush} onChange={setBrush} />
                 </View>
               )}
-              </ScrollView>
             </View>
           )}
           {tool === 'crop' && (
@@ -747,22 +764,24 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             </View>
           )}
           {tool === 'background' && (
-            <View style={{ flex: 1 }}>
+            <View>
               {!bgop ? (
                 <>
-                  <Text style={s.hint}>{seg === 'none' ? t.bgNone : seg === 'error' ? t.bgError : t.bgHint}</Text>
-                  <Pressable style={({ pressed }) => [s.cta, pressed && { opacity: 0.85 }]} onPress={findSubject} disabled={seg === 'busy'} accessibilityRole="button" accessibilityLabel={t.findSubject}>
+                  <Pressable style={({ pressed }) => [s.cta, { marginTop: 0 }, pressed && { opacity: 0.85 }]} onPress={findSubject} disabled={seg === 'busy'} accessibilityRole="button" accessibilityLabel={t.findSubject}>
                     {seg === 'busy' ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="background" color={colors.accentInk} />}
                     <Text style={s.ctaText}>{seg === 'busy' ? t.finding : t.findSubject}</Text>
                   </Pressable>
-                  <Text style={[s.hint, { marginTop: 10 }]}>{t.onDevice}</Text>
+                  <Text style={[s.hint, { marginTop: 8, minHeight: 0, textAlign: 'center' }]}>{t.onDevice}</Text>
                 </>
               ) : (
                 <>
                   <View style={s.rowBtns}>
                     <Segmented value={bgop.mode} options={[{ id: 'blur', label: t.bgBlur }, { id: 'remove', label: t.bgRemove }]} onChange={(v) => commitOps(withBg({ mode: v as BackgroundOp['mode'] }))} />
+                    <View style={{ flex: 1 }} />
+                    <IconChip label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
+                    <IconChip label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, bgop.id))} />
                   </View>
-                  {bgop.mode === 'blur' ? (
+                  {bgop.mode === 'blur' && (
                     <Slider
                       label={t.blurAmount}
                       value={bgop.amount}
@@ -773,16 +792,10 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
                       onChange={(v) => previewOps(withBg({ amount: v }))}
                       onCommit={(v) => commitOps(withBg({ amount: v }))}
                     />
-                  ) : (
-                    <Text style={[s.hint, { minHeight: 0, marginVertical: 8 }]}>{t.removeHint}</Text>
                   )}
                   <View style={s.rowBtns}>
                     <Segmented value={brushMode} options={[{ id: 'paint', label: t.addSubject }, { id: 'erase', label: t.removeSubject }]} onChange={(v) => setBrushMode(v as Stroke['mode'])} />
-                    <BrushSizes value={brush} onChange={setBrush} />
-                  </View>
-                  <View style={s.rowBtns}>
-                    <Chip small label={t.showMask} icon={showMask ? 'eye' : 'eyeOff'} active={showMask} onPress={() => setShowMask((v) => !v)} />
-                    <Chip small label={t.reset} icon="trash" onPress={() => commitOps(removeOp(hist.present, bgop.id))} />
+                    <BrushSizes value={brush} onChange={setBrush} cycle />
                   </View>
                 </>
               )}
@@ -820,7 +833,6 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
 
 const lastTap = { current: 0 };
 // fixed so the photo never jumps when switching tools or effects
-const PANEL_H = 290;
 
 function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => void }) {
   if (!ops.length) return <Text style={s.hint}>{t.changesEmpty}</Text>;
@@ -841,16 +853,25 @@ function ChangesList({ ops, onChange }: { ops: Op[]; onChange: (ops: Op[]) => vo
   );
 }
 
-function Btn({ icon, label, onPress, disabled }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean }) {
+function Btn({ icon, label, onPress, disabled, accent }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean; accent?: boolean }) {
   return (
     <Pressable style={[s.btn, disabled && { opacity: 0.35 }]} onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} hitSlop={4}>
-      <Icon name={icon} />
+      <Icon name={icon} size={22} color={accent ? colors.accent : colors.text} />
     </Pressable>
   );
 }
 
 const BRUSHES = [16, 28, 48];
-function BrushSizes({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function BrushSizes({ value, onChange, cycle }: { value: number; onChange: (v: number) => void; cycle?: boolean }) {
+  if (cycle) {
+    // one button that steps small → medium → large: saves a row in tight panels
+    const i = Math.max(0, BRUSHES.indexOf(value));
+    return (
+      <Pressable style={[s.iconChip]} onPress={() => onChange(BRUSHES[(i + 1) % BRUSHES.length])} accessibilityRole="button" accessibilityLabel={`${t.brushSize} ${t.sizes[i]}`}>
+        <View style={{ width: 8 + i * 7, height: 8 + i * 7, borderRadius: 12, backgroundColor: colors.accent }} />
+      </Pressable>
+    );
+  }
   return (
     <View style={{ flexDirection: 'row', gap: 4, marginLeft: 'auto' }}>
       {BRUSHES.map((b, i) => (
@@ -881,6 +902,14 @@ function Segmented({ value, options, onChange }: { value: string; options: { id:
   );
 }
 
+function IconChip({ label, icon, onPress, active }: { label: string; icon: IconName; onPress: () => void; active?: boolean }) {
+  return (
+    <Pressable style={({ pressed }) => [s.iconChip, active && s.chipOn, pressed && { opacity: 0.7 }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active }} hitSlop={4}>
+      <Icon name={icon} size={18} color={active ? colors.accent : colors.text} />
+    </Pressable>
+  );
+}
+
 function Chip({ label, icon, onPress, active, small }: { label: string; icon?: IconName; onPress: () => void; active?: boolean; small?: boolean }) {
   return (
     <Pressable
@@ -901,36 +930,39 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
   msg: { color: colors.text, fontSize: font.body, textAlign: 'center', paddingHorizontal: 32 },
-  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, minHeight: touch + 12, gap: 6 },
+  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, minHeight: 52, gap: 6 },
   btn: { ...glass, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', shadowOpacity: 0.06 },
   save: { minHeight: 44, paddingHorizontal: 22, borderRadius: 22, backgroundColor: colors.ink, justifyContent: 'center', marginLeft: 4 },
   saveText: { color: colors.inkText, fontSize: font.body, fontWeight: '600' },
   compare: { ...glass, position: 'absolute', right: 14, bottom: 14, width: touch, height: touch, borderRadius: touch / 2, alignItems: 'center', justifyContent: 'center' },
-  panel: { ...glass, height: PANEL_H, marginHorizontal: 10, marginTop: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, borderRadius: 28 },
+  panel: { ...glass, marginHorizontal: 8, marginTop: 6, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, borderRadius: 24 },
+  hintWrap: { position: 'absolute', top: 8, left: 16, right: 16, alignItems: 'center' },
+  hintPill: { color: colors.text, fontSize: font.small, lineHeight: 18, backgroundColor: colors.surfaceHi, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 8, overflow: 'hidden', textAlign: 'center' },
+  iconChip: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surfaceHi, borderWidth: 1, borderColor: colors.glassEdge, alignItems: 'center', justifyContent: 'center' },
   hint: { color: colors.textDim, fontSize: font.small, lineHeight: 18, marginBottom: 2, minHeight: 36 },
   label: { color: colors.text, fontSize: font.body },
-  rowBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginVertical: 4 },
-  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: colors.surfaceHi, borderWidth: 1, borderColor: colors.glassEdge, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rowBtns: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginVertical: 3 },
+  chip: { minHeight: 38, paddingHorizontal: 13, borderRadius: 19, backgroundColor: colors.surfaceHi, borderWidth: 1, borderColor: colors.glassEdge, flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipSmall: { minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.4)', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   chipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
   seg: { flexDirection: 'row', backgroundColor: 'rgba(16,24,22,0.06)', borderRadius: 18, padding: 3 },
   segItem: { minHeight: 32, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
   segOn: { backgroundColor: colors.accent },
-  finishWrap: { position: 'absolute', left: 14, bottom: 14, right: 76, flexDirection: 'column-reverse', alignItems: 'flex-start', gap: 6 },
   finish: { ...glass, alignSelf: 'flex-start', minHeight: touch, paddingHorizontal: 18, borderRadius: touch / 2, backgroundColor: colors.surfaceHi, flexDirection: 'row', alignItems: 'center', gap: 8 },
   finishText: { color: colors.text, fontSize: font.body, fontWeight: '600' },
   finishNote: { color: colors.text, fontSize: font.small, backgroundColor: colors.surfaceHi, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, overflow: 'hidden' },
   cta: { minHeight: 54, borderRadius: 20, backgroundColor: colors.ink, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
   ctaText: { color: colors.inkText, fontSize: 16, fontWeight: '600' },
+  ctaCompact: { minHeight: 40, marginTop: 0, paddingHorizontal: 16, gap: 6 },
   swatch: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   swatchOn: { borderColor: colors.text },
   swatchDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.7)' },
   sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.text, fontSize: font.small },
-  tools: { ...glass, flexDirection: 'row', marginHorizontal: 10, marginTop: 8, borderRadius: 30, paddingHorizontal: 4, paddingVertical: 4 },
-  tool: { flex: 1, minHeight: 58, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  tools: { ...glass, flexDirection: 'row', marginHorizontal: 8, marginTop: 6, borderRadius: 26, paddingHorizontal: 4, paddingVertical: 3 },
+  tool: { flex: 1, minHeight: 50, alignItems: 'center', justifyContent: 'center', gap: 1 },
   toolPill: { position: 'absolute', top: 0, bottom: 0, left: 2, right: 2, borderRadius: 24, backgroundColor: 'transparent' },
-  toolText: { color: colors.text, fontSize: 11, fontWeight: '500' },
+  toolText: { color: colors.text, fontSize: 10, fontWeight: '500' },
   changeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   changeText: { color: colors.text, fontSize: font.body, flex: 1 },
 });

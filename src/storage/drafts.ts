@@ -29,10 +29,10 @@ export const expoFs: Fs = {
   async writeText(p, text) {
     const f = new File(p);
     if (!f.exists) f.create();
-    f.write(text);
+    await f.write(text);
   },
   async move(a, b) {
-    new File(a).move(new File(b), { overwrite: true });
+    await new File(a).move(new File(b), { overwrite: true });
   },
   async remove(p) {
     const f = new File(p);
@@ -65,7 +65,7 @@ export async function createDraftFromPick(uri: string, mime?: string | null): Pr
   const dir = draftDir(id);
   dir.create({ intermediates: true });
   const name = png ? 'original.png' : 'original.jpg';
-  new File(saved.uri).move(new File(dir, name), { overwrite: true });
+  await new File(saved.uri).move(new File(dir, name), { overwrite: true });
   const now = Date.now();
   const doc: ProjectDoc = {
     format: PROJECT_FORMAT_VERSION,
@@ -100,7 +100,7 @@ export async function loadOriginal(doc: ProjectDoc) {
 export async function saveMask(doc: ProjectDoc, file: string, img: SkImage) {
   const f = new File(draftDir(doc.id), file);
   if (!f.exists) f.create();
-  f.write(img.encodeToBytes(FORMAT_PNG as never));
+  await f.write(img.encodeToBytes(FORMAT_PNG as never));
   setMask(doc.id, file, img);
 }
 
@@ -114,7 +114,7 @@ export function writeThumb(doc: ProjectDoc, original: ReturnType<typeof Skia.Ima
   const img = renderDoc(Skia, original, doc, { scale });
   const f = new File(draftDir(doc.id), 'thumb.jpg');
   if (!f.exists) f.create();
-  f.write(img.encodeToBytes(FORMAT_JPEG as never, 80));
+  f.writeSync(img.encodeToBytes(FORMAT_JPEG as never, 80));
 }
 
 export interface DraftSummary {
