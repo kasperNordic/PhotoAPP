@@ -21,7 +21,7 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.bg }}>
       <SafeAreaProvider>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         {doc ? (
           <EditorScreen key={doc.id} initial={doc} onClose={() => (setDoc(null), setStartKey((k) => k + 1))} />
         ) : (

@@ -85,18 +85,18 @@ export function ExportSheet({ doc, original, onClose }: { doc: ProjectDoc; origi
 }
 
 const s = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: '#000a', justifyContent: 'flex-end' },
-  sheet: { backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 36, gap: 10 },
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,23,22,0.28)', justifyContent: 'flex-end' },
+  sheet: { backgroundColor: colors.solid, borderTopLeftRadius: 28, borderTopRightRadius: 28, borderWidth: 1, borderColor: colors.glassEdge, padding: 20, paddingBottom: 36, gap: 10 },
   title: { color: colors.text, fontSize: 18, fontWeight: '600' },
   label: { color: colors.textDim, fontSize: font.small },
   row: { flexDirection: 'row', gap: 10 },
   chip: { minHeight: touch, paddingHorizontal: 18, borderRadius: 12, borderWidth: 1, borderColor: colors.line, justifyContent: 'center' },
-  chipOn: { borderColor: colors.accent },
+  chipOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   chipText: { color: colors.text, fontSize: font.body },
   meta: { color: colors.textDim, fontSize: font.small },
   status: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  primary: { flex: 1, minHeight: touch, borderRadius: 12, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  primaryText: { color: colors.accentInk, fontSize: font.body, fontWeight: '600' },
+  primary: { flex: 1, minHeight: touch, borderRadius: 16, backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { color: colors.inkText, fontSize: font.body, fontWeight: '600' },
   secondary: { minHeight: touch, paddingHorizontal: 20, borderRadius: 12, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center' },
   close: { minHeight: touch, alignItems: 'center', justifyContent: 'center' },
 });

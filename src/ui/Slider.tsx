@@ -103,7 +103,7 @@ const s = StyleSheet.create({
   fill: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: colors.accent },
   zero: { position: 'absolute', width: 2, height: 12, marginLeft: -1, backgroundColor: colors.textDim },
   thumb: {
-    position: 'absolute', width: 24, height: 24, marginLeft: -12, borderRadius: 12, backgroundColor: colors.text, borderWidth: 4, borderColor: colors.surface,
-    shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 3,
+    position: 'absolute', width: 24, height: 24, marginLeft: -12, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 6, borderColor: colors.accent,
+    shadowColor: '#24453A', shadowOpacity: 0.25, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 3,
   },
 });

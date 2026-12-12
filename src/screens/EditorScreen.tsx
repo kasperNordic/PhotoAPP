@@ -6,7 +6,8 @@ import { BlendColor, Canvas, Circle, DashPathEffect, Fill, Group, Image as SkIma
 import { GestureDetector, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { t } from '../i18n';
-import { colors, font, touch } from '../ui/theme';
+import { colors, font, glass, touch } from '../ui/theme';
+import { Backdrop } from '../ui/Backdrop';
 import { Icon, type IconName } from '../ui/Icon';
 import { Slider } from '../ui/Slider';
 import { PREVIEW_MAX_SIDE } from '../config/app';
@@ -80,6 +81,9 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     // in another context, where they show as nothing on Android. Copy to CPU memory before handing over.
     return renderFinal(Skia, showBefore ? base : healed, doc, { scale: ps, edits: !showBefore, geometry: !wholeOriginal }).makeNonTextureImage();
   }, [base, healed, doc, ps, showBefore, wholeOriginal]);
+
+  // the untouched photo, blurred into the background glow (CPU copy: drawn by the UI-thread Canvas)
+  const ambient = useMemo(() => base?.makeNonTextureImage() ?? null, [base]);
 
   // ---------- persistence (debounced, atomic) ----------
   const latest = useRef(doc);
@@ -373,9 +377,9 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const checker = useMemo(() => {
     const surf = Skia.Surface.Make(16, 16)!;
     const c = surf.getCanvas();
-    c.clear(Skia.Color('#3a3f44'));
+    c.clear(Skia.Color('#f1f3f2'));
     const p = Skia.Paint();
-    p.setColor(Skia.Color('#2a2e32'));
+    p.setColor(Skia.Color('#dde2df'));
     c.drawRect(Skia.XYWHRect(0, 0, 8, 8), p);
     c.drawRect(Skia.XYWHRect(8, 8, 8, 8), p);
     surf.flush();
@@ -483,6 +487,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   })() : null;
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
+      <Backdrop image={ambient} />
       <View style={s.top}>
         <Btn icon="back" label={t.back} onPress={() => (flush(), onClose())} />
         <View style={{ flex: 1 }} />
@@ -787,7 +792,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
         </View>
       )}
 
-      <View style={[s.tools, { paddingBottom: insets.bottom + 4 }]}>
+      <View style={[s.tools, { marginBottom: insets.bottom + 8 }]}>
         {TOOLS.map((tl) => (
           <Pressable
             key={tl.id}
@@ -801,7 +806,7 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
             accessibilityState={{ selected: tool === tl.id }}
             accessibilityLabel={t.tools[tl.id]}
           >
-            <View style={[s.toolDot, tool === tl.id && { backgroundColor: colors.accent }]} />
+            <View style={[s.toolPill, tool === tl.id && { backgroundColor: colors.accentSoft }]} />
             <Icon name={tl.icon} color={tool === tl.id ? colors.accent : colors.text} />
             <Text style={[s.toolText, tool === tl.id && { color: colors.accent }]}>{t.tools[tl.id]}</Text>
           </Pressable>
@@ -896,36 +901,36 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
   msg: { color: colors.text, fontSize: font.body, textAlign: 'center', paddingHorizontal: 32 },
-  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: touch + 8 },
-  btn: { width: touch, height: touch, alignItems: 'center', justifyContent: 'center' },
-  save: { minHeight: 40, paddingHorizontal: 18, borderRadius: 20, backgroundColor: colors.accent, justifyContent: 'center', marginLeft: 8 },
-  saveText: { color: colors.accentInk, fontSize: font.body, fontWeight: '600' },
-  compare: { position: 'absolute', right: 12, bottom: 12, width: touch, height: touch, borderRadius: touch / 2, backgroundColor: colors.surfaceHi, alignItems: 'center', justifyContent: 'center' },
-  panel: { height: PANEL_H, backgroundColor: colors.surface, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, minHeight: touch + 12, gap: 6 },
+  btn: { ...glass, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', shadowOpacity: 0.06 },
+  save: { minHeight: 44, paddingHorizontal: 22, borderRadius: 22, backgroundColor: colors.ink, justifyContent: 'center', marginLeft: 4 },
+  saveText: { color: colors.inkText, fontSize: font.body, fontWeight: '600' },
+  compare: { ...glass, position: 'absolute', right: 14, bottom: 14, width: touch, height: touch, borderRadius: touch / 2, alignItems: 'center', justifyContent: 'center' },
+  panel: { ...glass, height: PANEL_H, marginHorizontal: 10, marginTop: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, borderRadius: 28 },
   hint: { color: colors.textDim, fontSize: font.small, lineHeight: 18, marginBottom: 2, minHeight: 36 },
   label: { color: colors.text, fontSize: font.body },
   rowBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginVertical: 4 },
-  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: colors.surfaceHi, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chipSmall: { minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: 'transparent', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  chip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: colors.surfaceHi, borderWidth: 1, borderColor: colors.glassEdge, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chipSmall: { minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.4)', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   chipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
-  seg: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 18, padding: 3 },
+  seg: { flexDirection: 'row', backgroundColor: 'rgba(16,24,22,0.06)', borderRadius: 18, padding: 3 },
   segItem: { minHeight: 32, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
   segOn: { backgroundColor: colors.accent },
-  finishWrap: { position: 'absolute', left: 12, bottom: 12, right: 76, flexDirection: 'column-reverse', alignItems: 'flex-start', gap: 6 },
-  finish: { alignSelf: 'flex-start', minHeight: touch, paddingHorizontal: 16, borderRadius: touch / 2, backgroundColor: 'rgba(20,22,24,0.82)', flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  finishWrap: { position: 'absolute', left: 14, bottom: 14, right: 76, flexDirection: 'column-reverse', alignItems: 'flex-start', gap: 6 },
+  finish: { ...glass, alignSelf: 'flex-start', minHeight: touch, paddingHorizontal: 18, borderRadius: touch / 2, backgroundColor: colors.surfaceHi, flexDirection: 'row', alignItems: 'center', gap: 8 },
   finishText: { color: colors.text, fontSize: font.body, fontWeight: '600' },
-  finishNote: { color: colors.text, fontSize: font.small, backgroundColor: 'rgba(20,22,24,0.82)', alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, overflow: 'hidden' },
-  cta: { minHeight: 52, borderRadius: 14, backgroundColor: colors.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
-  ctaText: { color: colors.accentInk, fontSize: 16, fontWeight: '600' },
+  finishNote: { color: colors.text, fontSize: font.small, backgroundColor: colors.surfaceHi, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, overflow: 'hidden' },
+  cta: { minHeight: 54, borderRadius: 20, backgroundColor: colors.ink, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
+  ctaText: { color: colors.inkText, fontSize: 16, fontWeight: '600' },
   swatch: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   swatchOn: { borderColor: colors.text },
-  swatchDot: { width: 28, height: 28, borderRadius: 14 },
+  swatchDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.7)' },
   sizeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.text, fontSize: font.small },
-  tools: { flexDirection: 'row', backgroundColor: colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
-  tool: { flex: 1, minHeight: 60, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  toolDot: { width: 18, height: 3, borderRadius: 2, marginBottom: 3, backgroundColor: 'transparent' },
-  toolText: { color: colors.text, fontSize: 12 },
-  changeRow: { flexDirection: 'row', alignItems: 'center' },
+  tools: { ...glass, flexDirection: 'row', marginHorizontal: 10, marginTop: 8, borderRadius: 30, paddingHorizontal: 4, paddingVertical: 4 },
+  tool: { flex: 1, minHeight: 58, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  toolPill: { position: 'absolute', top: 0, bottom: 0, left: 2, right: 2, borderRadius: 24, backgroundColor: 'transparent' },
+  toolText: { color: colors.text, fontSize: 11, fontWeight: '500' },
+  changeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   changeText: { color: colors.text, fontSize: font.body, flex: 1 },
 });

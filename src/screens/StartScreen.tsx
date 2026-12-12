@@ -3,7 +3,8 @@ import { ActivityIndicator, Alert, FlatList, Image, Pressable, StyleSheet, Text,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { t } from '../i18n';
-import { colors, font, touch } from '../ui/theme';
+import { colors, font, glass, touch } from '../ui/theme';
+import { Backdrop } from '../ui/Backdrop';
 import { Icon } from '../ui/Icon';
 import { UpdateBanner } from '../ui/UpdateBanner';
 import { createDraftFromPick, deleteDraft, ImportError, listDrafts, type DraftSummary } from '../storage/drafts';
@@ -43,15 +44,20 @@ export function StartScreen({ onOpen }: { onOpen: (doc: ProjectDoc) => void }) {
     ]);
 
   return (
-    <View style={[s.root, { paddingTop: insets.top + 16 }]}>
+    <View style={[s.root, { paddingTop: insets.top + 24 }]}>
+      <Backdrop />
       <Text style={s.title} accessibilityRole="header">
         {t.appName}
       </Text>
+      <Text style={s.tagline}>{t.tagline}</Text>
       <UpdateBanner />
-      <Pressable style={({ pressed }) => [s.primary, pressed && { opacity: 0.8 }]} onPress={pick} disabled={busy} accessibilityRole="button" accessibilityLabel={t.openPhoto}>
-        {busy ? <ActivityIndicator color={colors.accentInk} /> : <Icon name="photos" color={colors.accentInk} />}
-        <Text style={s.primaryText}>{busy ? t.loading : t.openPhoto}</Text>
-      </Pressable>
+      <View style={s.hero}>
+        <Pressable style={({ pressed }) => [s.primary, pressed && { opacity: 0.85, transform: [{ scale: 0.99 }] }]} onPress={pick} disabled={busy} accessibilityRole="button" accessibilityLabel={t.openPhoto}>
+          {busy ? <ActivityIndicator color={colors.inkText} /> : <Icon name="photos" color={colors.inkText} />}
+          <Text style={s.primaryText}>{busy ? t.loading : t.openPhoto}</Text>
+        </Pressable>
+        <Text style={s.heroNote}>{t.privateNote}</Text>
+      </View>
       {error && (
         <Text style={s.error} accessibilityLiveRegion="polite">
           {error}
@@ -96,13 +102,16 @@ export function StartScreen({ onOpen }: { onOpen: (doc: ProjectDoc) => void }) {
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 20 },
-  title: { color: colors.text, fontSize: font.title, fontWeight: '600', marginBottom: 24 },
-  primary: { minHeight: 56, borderRadius: 14, backgroundColor: colors.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
-  primaryText: { color: colors.accentInk, fontSize: 17, fontWeight: '600' },
+  title: { color: colors.text, fontSize: 36, fontWeight: '700', letterSpacing: -0.8 },
+  tagline: { color: colors.textDim, fontSize: 16, marginTop: 4, marginBottom: 24 },
+  hero: { ...glass, borderRadius: 28, padding: 14, gap: 10 },
+  heroNote: { color: colors.textDim, fontSize: font.small, textAlign: 'center' },
+  primary: { minHeight: 60, borderRadius: 20, backgroundColor: colors.ink, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  primaryText: { color: colors.inkText, fontSize: 17, fontWeight: '600' },
   error: { color: colors.danger, fontSize: font.body, marginTop: 12 },
-  section: { color: colors.textDim, fontSize: font.small, marginTop: 32, marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 },
+  section: { color: colors.text, fontSize: 18, fontWeight: '600', marginTop: 32, marginBottom: 12 },
   empty: { color: colors.textDim, fontSize: font.body },
-  card: { flex: 1, maxWidth: '50%', minHeight: touch },
-  thumb: { aspectRatio: 1, borderRadius: 10, backgroundColor: colors.surface },
-  cardText: { color: colors.textDim, fontSize: font.small, marginTop: 6 },
+  card: { ...glass, flex: 1, maxWidth: '50%', minHeight: touch, borderRadius: 24, padding: 6 },
+  thumb: { aspectRatio: 0.82, borderRadius: 19, backgroundColor: colors.surfaceHi },
+  cardText: { color: colors.textDim, fontSize: font.small, marginTop: 6, marginBottom: 4, marginHorizontal: 8 },
 });
