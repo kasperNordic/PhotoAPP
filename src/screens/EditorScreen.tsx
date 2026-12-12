@@ -76,7 +76,9 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
   const healed = useMemo(() => (base ? renderHealed(Skia, base, doc, ps) : null), [base, healKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const display = useMemo(() => {
     if (!base || !healed) return null;
-    return renderFinal(Skia, showBefore ? base : healed, doc, { scale: ps, edits: !showBefore, geometry: !wholeOriginal });
+    // offscreen renders are GPU textures of the JS thread's context; the Canvas draws on the UI thread
+    // in another context, where they show as nothing on Android. Copy to CPU memory before handing over.
+    return renderFinal(Skia, showBefore ? base : healed, doc, { scale: ps, edits: !showBefore, geometry: !wholeOriginal }).makeNonTextureImage();
   }, [base, healed, doc, ps, showBefore, wholeOriginal]);
 
   // ---------- persistence (debounced, atomic) ----------
@@ -337,8 +339,8 @@ export function EditorScreen({ initial, onClose }: { initial: ProjectDoc; onClos
     () => {
       if (rmOutline) return rmOutline;
       if (!showMask || !healed) return null;
-      if (bgPaint && bgop) return subjectMask(Skia, initial.id, bgop, ps, base ?? healed);
-      return effectMode && rop ? maskPreview(Skia, rop, healed, ps, W, H) : null;
+      if (bgPaint && bgop) return subjectMask(Skia, initial.id, bgop, ps, base ?? healed)?.makeNonTextureImage() ?? null;
+      return effectMode && rop ? maskPreview(Skia, rop, healed, ps, W, H).makeNonTextureImage() : null;
     },
     [rmOutline, showMask, effectMode, bgPaint, bgop, rop, healed, ps, W, H, initial.id, maskRev], // eslint-disable-line react-hooks/exhaustive-deps
   );
